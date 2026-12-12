@@ -31,6 +31,14 @@ Through these activities, the group will gain experience in natural system simul
 The resulting simulation will be used as a framework for many experiments going forward. Group members will have opportunities to engage with such works and subsequent publications.
 ___
 
+## Image capture
+
+In the Field Simulation scene, press Space during play to capture each camera listed on the **Data Collection** object's Image Capture Collector. The list references the existing scene cameras; it does not change their parents. Add or remove cameras in the Inspector as needed.
+
+Each camera produces three PNGs in the `Captures` folder under Unity's `Application.persistentDataPath`: a debug image, a raw image without the configured debug layers, and a ground-truth image. A capture shares a timestamp across cameras, with filenames in the form `<timestamp>_<camera GameObject name>_<debug|raw|gt>.png`. The Console logs the full output paths and any capture errors. Camera names must be distinct after invalid filename characters are replaced.
+
+The collector also exposes the capture key, layer masks, and ground-truth materials in the Inspector. Capture dimensions follow each camera's pixel dimensions.
+
 ## Building the ros container
 To start and build up the docker container clone the repo
 ```
