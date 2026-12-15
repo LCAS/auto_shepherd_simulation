@@ -22,6 +22,7 @@ namespace Controller
         private bool m_HasTarget;
         private float m_NextDebugLogTime;
         private bool m_LoggedMissingMover;
+        private Control m_NavigationGuard;
 
         public Vector3 CurrentTarget => m_Target;
         public bool HasTarget => m_HasTarget;
@@ -29,6 +30,7 @@ namespace Controller
         private void Awake()
         {
             m_Mover = GetComponent<CreatureMover>();
+            m_NavigationGuard = FindFirstObjectByType<Control>();
 
             if (m_Mover != null)
             {
@@ -73,7 +75,6 @@ namespace Controller
                 if (Vector3.Distance(transform.position, m_Target) <= closeEnoughDistance && stopWhenArrived)
                 {
                     ClearTarget();
-                    SetIdleInput();
                 }
 
                 return;
@@ -84,6 +85,19 @@ namespace Controller
 
         public void SetTarget(Vector3 target)
         {
+            if (m_NavigationGuard == null)
+            {
+                m_NavigationGuard = FindFirstObjectByType<Control>();
+            }
+
+            string rejectionReason = "navigation guard unavailable";
+            if (m_NavigationGuard == null || !m_NavigationGuard.TryValidateMovementTarget(transform.position, target, out rejectionReason))
+            {
+                ClearTarget();
+                m_NavigationGuard?.NotifyMovementRejected(transform.position, target, rejectionReason ?? "navigation guard unavailable");
+                return;
+            }
+
             m_Target = target;
             m_HasTarget = true;
 
@@ -96,11 +110,31 @@ namespace Controller
         public void ClearTarget()
         {
             m_HasTarget = false;
+            SetIdleInput();
 
             if (enableDebugLogs)
             {
                 Debug.Log("[DogController] Target cleared.", this);
             }
+        }
+
+        public void ResetAt(Vector3 position)
+        {
+            CharacterController characterController = GetComponent<CharacterController>();
+            bool wasEnabled = characterController != null && characterController.enabled;
+            if (wasEnabled)
+            {
+                characterController.enabled = false;
+            }
+
+            transform.position = position;
+
+            if (wasEnabled)
+            {
+                characterController.enabled = true;
+            }
+
+            ClearTarget();
         }
 
         private void DriveTowardsTarget(Vector3 destination)
@@ -160,6 +194,7 @@ namespace Controller
                 m_Mover.SetInput(in m_Axis, in idleTarget, in m_IsRun, m_IsJump);
             }
         }
+
     }
 }
 

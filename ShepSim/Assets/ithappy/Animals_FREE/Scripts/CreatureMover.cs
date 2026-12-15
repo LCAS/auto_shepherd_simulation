@@ -26,8 +26,25 @@ namespace Controller
         private string m_VerticalID = "Vert";
         [SerializeField]
         private string m_StateID = "State";
+        [SerializeField, Min(0f)]
+        private float m_AnimationIdleGracePeriod = 0.35f;
         [SerializeField]
         private LookWeight m_LookWeight = new(1f, 0.3f, 0.7f, 1f);
+
+    #if UNITY_EDITOR || DEVELOPMENT_BUILD
+        [Header("Development Movement Diagnostics")]
+        [SerializeField] private bool m_ShowMovementDiagnostics;
+        [SerializeField, Min(0.1f)] private float m_DiagnosticArrowLength = 2f;
+        [SerializeField, Min(0.1f)] private float m_ReverseAlignmentDuration = 0.6f;
+        [SerializeField, Range(-1f, 0f)] private float m_ReverseAlignmentDotThreshold = -0.5f;
+        [SerializeField, Min(0.1f)] private float m_DiagnosticLogInterval = 2f;
+        private Vector3 m_LastActualHorizontalDisplacement;
+        private Vector3 m_AlignmentSampleTarget;
+        private float m_NegativeAlignmentDuration;
+        private float m_NextMovementDiagnosticLogTime;
+        private bool m_HasAlignmentSampleTarget;
+        private DogController m_DogController;
+    #endif
 
         private Transform m_Transform;
         private CharacterController m_Controller;
@@ -42,6 +59,7 @@ namespace Controller
 
         private bool m_IsMoving;
         private float m_SpeedMultiplier = 1f;
+        private Control m_NavigationGuard;
 
         public Vector2 Axis => m_Axis;
         public Vector3 Target => m_Target;
@@ -62,17 +80,151 @@ namespace Controller
             m_Transform = transform;
             m_Controller = GetComponent<CharacterController>();
             m_Animator = GetComponent<Animator>();
+            m_NavigationGuard = FindFirstObjectByType<Control>();
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            m_DogController = GetComponent<DogController>();
+#endif
 
             m_Movement = new MovementHandler(m_Controller, m_Transform, m_WalkSpeed, m_RunSpeed, m_RotateSpeed, m_JumpHeight, m_Space);
-            m_Animation = new AnimationHandler(m_Animator, m_VerticalID, m_StateID);
+            m_Animation = new AnimationHandler(m_Animator, m_VerticalID, m_StateID, m_AnimationIdleGracePeriod);
             m_Movement.SetSpeedMultiplier(m_SpeedMultiplier);
         }
 
         private void Update()
         {
-            m_Movement.Move(Time.deltaTime, in m_Axis, in m_Target, m_IsRun, m_IsMoving, out var animAxis, out var isAir);
+            if (m_NavigationGuard == null)
+            {
+                m_NavigationGuard = FindFirstObjectByType<Control>();
+            }
+
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            Vector3 positionBeforeMove = m_ShowMovementDiagnostics ? m_Transform.position : Vector3.zero;
+#endif
+            m_Movement.Move(Time.deltaTime, in m_Axis, in m_Target, m_IsRun, m_IsMoving, m_NavigationGuard, out var animAxis, out var isAir);
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+            if (m_ShowMovementDiagnostics)
+            {
+                m_LastActualHorizontalDisplacement = m_Transform.position - positionBeforeMove;
+                m_LastActualHorizontalDisplacement.y = 0f;
+                UpdateMovementAlignmentDiagnostic(Time.deltaTime);
+            }
+#endif
             m_Animation.Animate(in animAxis, m_IsRun ? 1f : 0f, Time.deltaTime);
         }
+
+#if UNITY_EDITOR || DEVELOPMENT_BUILD
+        private void UpdateMovementAlignmentDiagnostic(float deltaTime)
+        {
+            if (m_DogController == null || !m_DogController.HasTarget || m_Axis.y <= 0.5f ||
+                Mathf.Abs(m_Axis.x) > 0.1f || m_LastActualHorizontalDisplacement.sqrMagnitude < 0.0004f)
+            {
+                m_NegativeAlignmentDuration = 0f;
+                m_HasAlignmentSampleTarget = false;
+                return;
+            }
+
+            Vector3 target = m_DogController.CurrentTarget;
+            Vector3 desiredDirection = target - m_Transform.position;
+            desiredDirection.y = 0f;
+            if (desiredDirection.sqrMagnitude < 0.0001f)
+            {
+                m_NegativeAlignmentDuration = 0f;
+                m_HasAlignmentSampleTarget = false;
+                return;
+            }
+
+            if (!m_HasAlignmentSampleTarget ||
+                (target - m_AlignmentSampleTarget).sqrMagnitude > 0.25f)
+            {
+                m_AlignmentSampleTarget = target;
+                m_HasAlignmentSampleTarget = true;
+                m_NegativeAlignmentDuration = 0f;
+            }
+
+            float alignment = Vector3.Dot(desiredDirection.normalized, m_LastActualHorizontalDisplacement.normalized);
+            Vector3 rootForward = m_Transform.forward;
+            rootForward.y = 0f;
+            float facingAlignment = rootForward.sqrMagnitude > 0.0001f
+                ? Vector3.Dot(desiredDirection.normalized, rootForward.normalized)
+                : 0f;
+            bool negativeAlignment = alignment <= m_ReverseAlignmentDotThreshold;
+            if (negativeAlignment)
+            {
+                m_NegativeAlignmentDuration += Mathf.Max(0f, deltaTime);
+            }
+            else
+            {
+                m_NegativeAlignmentDuration = 0f;
+            }
+
+            if (Time.time >= m_NextMovementDiagnosticLogTime)
+            {
+                float actualSpeed = m_LastActualHorizontalDisplacement.magnitude / Mathf.Max(0.0001f, deltaTime);
+                string message =
+                    $"[CreatureMover][Direction] movementDot={alignment:F2}, facingDot={facingAlignment:F2}, " +
+                    $"desired={desiredDirection.normalized}, actual={m_LastActualHorizontalDisplacement.normalized}, rootForward={rootForward.normalized}, " +
+                    $"axis={m_Axis}, space={m_Movement.MovementSpace}, speed={actualSpeed:F2}m/s, target={target}";
+                if (negativeAlignment && m_NegativeAlignmentDuration >= m_ReverseAlignmentDuration)
+                {
+                    Debug.LogWarning($"{message}, negativeFor={m_NegativeAlignmentDuration:F2}s.", this);
+                }
+                else
+                {
+                    Debug.Log(message, this);
+                }
+
+                m_NextMovementDiagnosticLogTime = Time.time + Mathf.Max(0.1f, m_DiagnosticLogInterval);
+            }
+        }
+
+        private void OnDrawGizmos()
+        {
+            if (!m_ShowMovementDiagnostics)
+            {
+                return;
+            }
+
+            DogController dogController = m_DogController != null ? m_DogController : GetComponent<DogController>();
+            Vector3 origin = transform.position + Vector3.up * 0.7f;
+            Vector3 rootForward = transform.forward;
+            rootForward.y = 0f;
+            DrawMovementArrow(origin, rootForward, Color.blue);
+
+            if (dogController == null || !dogController.HasTarget)
+            {
+                return;
+            }
+
+            Vector3 target = dogController.CurrentTarget;
+            Vector3 desiredDirection = target - transform.position;
+            desiredDirection.y = 0f;
+            DrawMovementArrow(origin, desiredDirection, Color.green);
+            Gizmos.color = Color.red;
+            Gizmos.DrawSphere(target + Vector3.up * 0.15f, 0.18f);
+
+            if (m_LastActualHorizontalDisplacement.sqrMagnitude > 0.0001f)
+            {
+                DrawMovementArrow(origin, m_LastActualHorizontalDisplacement, new Color(1f, 0.5f, 0f, 1f));
+            }
+        }
+
+        private void DrawMovementArrow(Vector3 origin, Vector3 direction, Color color)
+        {
+            direction.y = 0f;
+            if (direction.sqrMagnitude < 0.0001f)
+            {
+                return;
+            }
+
+            Vector3 forward = direction.normalized;
+            Vector3 tip = origin + forward * Mathf.Max(0.1f, m_DiagnosticArrowLength);
+            Vector3 side = Vector3.Cross(Vector3.up, forward).normalized;
+            Gizmos.color = color;
+            Gizmos.DrawLine(origin, tip);
+            Gizmos.DrawLine(tip, tip - forward * 0.3f + side * 0.16f);
+            Gizmos.DrawLine(tip, tip - forward * 0.3f - side * 0.16f);
+        }
+#endif
 
         private void OnAnimatorIK()
         {
@@ -183,22 +335,41 @@ namespace Controller
                 m_Normal = normal;
             }
 
-            public void Move(float deltaTime, in Vector2 axis, in Vector3 target, bool isRun, bool isMoving, out Vector2 animAxis, out bool isAir)
+            public Space MovementSpace => m_Space;
+
+            public void Move(float deltaTime, in Vector2 axis, in Vector3 target, bool isRun, bool isMoving, Control navigationGuard, out Vector2 animAxis, out bool isAir)
             {
                 var cameraLook = Vector3.Normalize(target - m_Transform.position);
-                var targetForward = m_LastForward;
+                bool forwardTargetCommand = axis.y > 0.5f && Mathf.Abs(axis.x) < 0.1f;
+                Vector3 movement;
+                if (forwardTargetCommand)
+                {
+                    Vector3 targetDirection = Vector3.ProjectOnPlane(cameraLook, Vector3.up).normalized;
+                    movement = Vector3.ProjectOnPlane(targetDirection * axis.y, m_Normal);
+                }
+                else
+                {
+                    ConvertMovement(in axis, in cameraLook, out movement);
+                }
 
-                ConvertMovement(in axis, in cameraLook, out var movement);
+                var targetForward = m_LastForward;
                 if (movement.sqrMagnitude > 0.5f) {
                     m_LastForward = Vector3.Normalize(movement);
+                    targetForward = m_LastForward;
                 }
 
                 CaculateGravity(deltaTime, out isAir);
-                Displace(deltaTime, in movement, isRun);
                 Turn(in targetForward, isMoving);
                 UpdateRotation(deltaTime);
 
-                GenAnimationAxis(in movement, out animAxis);
+                Vector3 movementToExecute = movement;
+                if (forwardTargetCommand && Vector3.Dot(m_Transform.forward, movement.normalized) < 0.5f)
+                {
+                    movementToExecute = Vector3.zero;
+                }
+
+                Displace(deltaTime, in movementToExecute, isRun, navigationGuard);
+                GenAnimationAxis(in movementToExecute, out animAxis);
             }
 
             private void ConvertMovement(in Vector2 axis, in Vector3 targetForward, out Vector3 movement)
@@ -221,12 +392,24 @@ namespace Controller
                 movement = Vector3.ProjectOnPlane(movement, m_Normal);
             }
 
-            private void Displace(float deltaTime, in Vector3 movement, bool isRun)
+            private void Displace(float deltaTime, in Vector3 movement, bool isRun, Control navigationGuard)
             {
                 float baseSpeed = isRun ? m_RunSpeed : m_WalkSpeed;
-                Vector3 displacement = (baseSpeed * m_SpeedMultiplier) * movement;
-                displacement += m_GravityAcelleration;
-                displacement *= deltaTime;
+                Vector3 horizontalDisplacement = (baseSpeed * m_SpeedMultiplier) * movement * deltaTime;
+                if (horizontalDisplacement.sqrMagnitude > 0.0000001f)
+                {
+                    string rejectionReason = "navigation guard unavailable";
+                    if (navigationGuard == null || !navigationGuard.TryValidateMovementStep(m_Transform.position, horizontalDisplacement, out rejectionReason))
+                    {
+                        navigationGuard?.NotifyMovementRejected(
+                            m_Transform.position,
+                            m_Transform.position + horizontalDisplacement,
+                            rejectionReason ?? "navigation guard unavailable");
+                        horizontalDisplacement = Vector3.zero;
+                    }
+                }
+
+                Vector3 displacement = horizontalDisplacement + m_GravityAcelleration * deltaTime;
 
                 m_Controller.Move(displacement);
             }
@@ -306,26 +489,48 @@ namespace Controller
             private readonly Animator m_Animator;
             private readonly string m_VerticalID;
             private readonly string m_StateID;
+            private readonly float m_IdleGracePeriod;
 
             private readonly float k_InputFlow = 4.5f;
 
             private float m_FlowState;
             private Vector2 m_FlowAxis;
+            private Vector2 m_LastMovingAxis;
+            private float m_LastMovingState;
+            private float m_StationaryDuration;
 
-            public AnimationHandler(Animator animator, string verticalID, string stateID)
+            public AnimationHandler(Animator animator, string verticalID, string stateID, float idleGracePeriod)
             {
                 m_Animator = animator;
                 m_VerticalID = verticalID;
                 m_StateID = stateID;
+                m_IdleGracePeriod = Mathf.Max(0f, idleGracePeriod);
             }
 
             public void Animate(in Vector2 axis, float state, float deltaTime)
             {
+                Vector2 targetAxis = axis;
+                float targetState = state;
+                if (axis.sqrMagnitude > 0.0001f)
+                {
+                    m_StationaryDuration = 0f;
+                    m_LastMovingAxis = axis;
+                    m_LastMovingState = state;
+                }
+                else
+                {
+                    m_StationaryDuration += Mathf.Max(0f, deltaTime);
+                    if (m_StationaryDuration < m_IdleGracePeriod)
+                    {
+                        targetAxis = m_LastMovingAxis;
+                        targetState = m_LastMovingState;
+                    }
+                }
+
+                m_FlowAxis = Vector2.MoveTowards(m_FlowAxis, targetAxis, k_InputFlow * deltaTime);
+                m_FlowState = Mathf.MoveTowards(m_FlowState, Mathf.Clamp01(targetState), k_InputFlow * deltaTime);
                 m_Animator.SetFloat(m_VerticalID, m_FlowAxis.magnitude);
                 m_Animator.SetFloat(m_StateID, Mathf.Clamp01(m_FlowState));
-
-                m_FlowAxis = Vector2.ClampMagnitude(m_FlowAxis + k_InputFlow * deltaTime * (axis - m_FlowAxis).normalized, 1f);
-                m_FlowState = Mathf.Clamp01(m_FlowState + k_InputFlow * deltaTime * Mathf.Sign(state - m_FlowState));
             }
 
             public void AnimateIK(in Vector3 target, in LookWeight lookWeight)

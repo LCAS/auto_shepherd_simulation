@@ -77,6 +77,20 @@ public class SheepManager : MonoBehaviour
         }
     }
 
+    public void ReinitializeFlock()
+    {
+        bool previousClearSetting = clearExistingChildren;
+        clearExistingChildren = true;
+        try
+        {
+            SpawnSheep();
+        }
+        finally
+        {
+            clearExistingChildren = previousClearSetting;
+        }
+    }
+
     private IEnumerator SpawnAfterFencesRoutine()
     {
         yield return null;

@@ -42,6 +42,18 @@ namespace Ursaanimation.CubicFarmAnimals
         [SerializeField] private float dogRepulsionRadius = 20f;
         [SerializeField] private float dogRepulsionWeight = 4.0f;
 
+        [Header("Robot proximity response")]
+        [SerializeField] private bool enableRobotProximitySpeedResponse = true;
+        [Min(0.1f)]
+        [SerializeField] private float robotInfluenceRadius = 20f;
+        [Min(0f)]
+        [SerializeField] private float robotCloseProximityRadius = 5f;
+        [Min(1f)]
+        [SerializeField] private float maximumProximitySpeedMultiplier = 1.35f;
+        [Min(0.01f)]
+        [SerializeField] private float proximitySpeedResponse = 4f;
+        [SerializeField] private AnimationCurve proximitySpeedCurve = AnimationCurve.EaseInOut(0f, 0f, 1f, 1f);
+
         [Header("Fence Repulsion")]
         [SerializeField] private float fenceRepulsionRadius = 6f;
         [SerializeField] private float fenceRepulsionWeight = 6f;
@@ -88,8 +100,11 @@ namespace Ursaanimation.CubicFarmAnimals
         private float _standSlowTimer;
         private float _jitterStrength;
         private Transform _dogTransform;
+        private readonly List<Transform> _dogTransforms = new List<Transform>();
         private bool _dogCacheValid;
         private float _dogCacheTimer;
+        private float _nearestDogDistance = float.PositiveInfinity;
+        private float _proximitySpeedMultiplier = 1f;
         private const float DOG_CACHE_INTERVAL = 0.5f;
 
         private string _currentAnimState;
@@ -100,6 +115,8 @@ namespace Ursaanimation.CubicFarmAnimals
         private bool _sit2StandAnimValid;
 
         private static readonly List<SheepController> _flock = new List<SheepController>();
+
+        public float CurrentProximitySpeedMultiplier => _proximitySpeedMultiplier;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ClearStaticState()
@@ -164,6 +181,15 @@ namespace Ursaanimation.CubicFarmAnimals
             _flock.Add(this);
         }
 
+        private void OnValidate()
+        {
+            dogRepulsionRadius = Mathf.Max(0.1f, dogRepulsionRadius);
+            robotInfluenceRadius = Mathf.Max(0.1f, robotInfluenceRadius);
+            robotCloseProximityRadius = Mathf.Clamp(robotCloseProximityRadius, 0f, robotInfluenceRadius);
+            maximumProximitySpeedMultiplier = Mathf.Max(1f, maximumProximitySpeedMultiplier);
+            proximitySpeedResponse = Mathf.Max(0.01f, proximitySpeedResponse);
+        }
+
         private void Start()
         {
             StartCoroutine(RestRoutine());
@@ -181,9 +207,7 @@ namespace Ursaanimation.CubicFarmAnimals
             if (_dogCacheTimer <= 0f)
             {
                 _dogCacheTimer = DOG_CACHE_INTERVAL;
-                GameObject dog = GameObject.FindGameObjectWithTag("Dog");
-                _dogTransform = (dog != null && dog.activeInHierarchy) ? dog.transform : null;
-                _dogCacheValid = _dogTransform != null;
+                RefreshDogCache();
             }
 
             // Emergency: cancel sitting immediately if dog appears
@@ -204,13 +228,15 @@ namespace Ursaanimation.CubicFarmAnimals
                 _standSlowTimer -= Time.deltaTime;
             }
 
+            UpdateProximitySpeedMultiplier(Time.deltaTime);
             Vector3 steering = ComputeBoidSteering();
             Vector3 jitter = Random.insideUnitSphere;
             jitter.y = 0f;
             steering += jitter * maxForce * _jitterStrength;
 
             int neighbourCount = CountNeighbours();
-            float targetSpeed = (neighbourCount >= 2 && _standSlowTimer <= 0f) ? TROT_SPEED : AMBLER_SPEED;
+            float baseTargetSpeed = (neighbourCount >= 2 && _standSlowTimer <= 0f) ? TROT_SPEED : AMBLER_SPEED;
+            float targetSpeed = baseTargetSpeed * _proximitySpeedMultiplier;
 
             _velocity = Vector3.ClampMagnitude(_velocity + steering * Time.deltaTime, targetSpeed);
             _velocity.y = 0f;
@@ -231,6 +257,61 @@ namespace Ursaanimation.CubicFarmAnimals
             }
 
             UpdateAnimation(targetSpeed);
+        }
+
+        private void RefreshDogCache()
+        {
+            _dogTransforms.Clear();
+            _dogTransform = null;
+            _nearestDogDistance = float.PositiveInfinity;
+
+            GameObject[] dogs = GameObject.FindGameObjectsWithTag("Dog");
+            for (int i = 0; i < dogs.Length; i++)
+            {
+                GameObject dog = dogs[i];
+                if (dog == null || !dog.activeInHierarchy)
+                {
+                    continue;
+                }
+
+                Transform dogTransform = dog.transform;
+                _dogTransforms.Add(dogTransform);
+                float distance = PlanarDistance(transform.position, dogTransform.position);
+                if (distance < _nearestDogDistance)
+                {
+                    _nearestDogDistance = distance;
+                    _dogTransform = dogTransform;
+                }
+            }
+
+            _dogCacheValid = _dogTransform != null;
+        }
+
+        private void UpdateProximitySpeedMultiplier(float deltaTime)
+        {
+            float targetMultiplier = 1f;
+            if (enableRobotProximitySpeedResponse && _dogCacheValid)
+            {
+                float influenceRadius = Mathf.Max(robotCloseProximityRadius, robotInfluenceRadius);
+                if (_nearestDogDistance <= influenceRadius)
+                {
+                    float proximity = robotCloseProximityRadius >= influenceRadius
+                        ? 1f
+                        : 1f - Mathf.InverseLerp(robotCloseProximityRadius, influenceRadius, _nearestDogDistance);
+                    float response = proximitySpeedCurve != null ? Mathf.Clamp01(proximitySpeedCurve.Evaluate(proximity)) : proximity;
+                    targetMultiplier = Mathf.Lerp(1f, maximumProximitySpeedMultiplier, response);
+                }
+            }
+
+            float smoothing = 1f - Mathf.Exp(-Mathf.Max(0.01f, proximitySpeedResponse) * Mathf.Max(0f, deltaTime));
+            _proximitySpeedMultiplier = Mathf.Lerp(_proximitySpeedMultiplier, targetMultiplier, smoothing);
+        }
+
+        private static float PlanarDistance(Vector3 first, Vector3 second)
+        {
+            first.y = 0f;
+            second.y = 0f;
+            return Vector3.Distance(first, second);
         }
 
         private Vector3 GetFenceSafePosition(Vector3 currentPos, Vector3 move)
@@ -542,6 +623,7 @@ namespace Ursaanimation.CubicFarmAnimals
 
             float strength = 1f - (dist / dogRepulsionRadius);
             float speedBoost = Mathf.Lerp(1f, 1.25f, strength);
+            speedBoost = Mathf.Max(speedBoost, _proximitySpeedMultiplier);
             _velocity = Vector3.ClampMagnitude(_velocity, AMBLER_SPEED * speedBoost);
 
             return toDog.normalized * strength * dogRepulsionWeight;
