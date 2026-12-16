@@ -16,6 +16,8 @@ namespace Controller
         private float m_RunSpeed = 4f;
         [SerializeField, Range(0f, 360f)]
         private float m_RotateSpeed = 90f;
+        [SerializeField, Range(0.1f, 1f)]
+        private float m_MinimumMovementWhileTurning = 0.25f;
         [SerializeField]
         private Space m_Space = Space.Self;
         [SerializeField]
@@ -71,6 +73,7 @@ namespace Controller
         {
             m_WalkSpeed = Mathf.Max(m_WalkSpeed, 0f);
             m_RunSpeed = Mathf.Max(m_RunSpeed, m_WalkSpeed);
+            m_MinimumMovementWhileTurning = Mathf.Clamp(m_MinimumMovementWhileTurning, 0.1f, 1f);
 
             m_Movement?.SetStats(m_WalkSpeed / 3.6f, m_RunSpeed / 3.6f, m_RotateSpeed, m_JumpHeight, m_Space);
         }
@@ -85,7 +88,7 @@ namespace Controller
             m_DogController = GetComponent<DogController>();
 #endif
 
-            m_Movement = new MovementHandler(m_Controller, m_Transform, m_WalkSpeed, m_RunSpeed, m_RotateSpeed, m_JumpHeight, m_Space);
+            m_Movement = new MovementHandler(m_Controller, m_Transform, m_WalkSpeed, m_RunSpeed, m_RotateSpeed, m_JumpHeight, m_Space, m_MinimumMovementWhileTurning);
             m_Animation = new AnimationHandler(m_Animator, m_VerticalID, m_StateID, m_AnimationIdleGracePeriod);
             m_Movement.SetSpeedMultiplier(m_SpeedMultiplier);
         }
@@ -289,6 +292,7 @@ namespace Controller
             private float m_WalkSpeed;
             private float m_RunSpeed;
             private float m_RotateSpeed;
+            private float m_MinimumMovementWhileTurning;
             private float m_SpeedMultiplier = 1f;
 
             private Space m_Space;
@@ -304,7 +308,7 @@ namespace Controller
             private float m_jumpTimer;
             private Vector3 m_LastForward;
 
-            public MovementHandler(CharacterController controller, Transform transform, float walkSpeed, float runSpeed, float rotateSpeed, float jumpHeight, Space space)
+            public MovementHandler(CharacterController controller, Transform transform, float walkSpeed, float runSpeed, float rotateSpeed, float jumpHeight, Space space, float minimumMovementWhileTurning)
             {
                 m_Controller = controller;
                 m_Transform = transform;
@@ -314,6 +318,7 @@ namespace Controller
                 m_RotateSpeed = rotateSpeed;
 
                 m_Space = space;
+                m_MinimumMovementWhileTurning = Mathf.Clamp(minimumMovementWhileTurning, 0.1f, 1f);
             }
 
             public void SetStats(float walkSpeed, float runSpeed, float rotateSpeed, float jumpHeight, Space space)
@@ -363,11 +368,12 @@ namespace Controller
                 UpdateRotation(deltaTime);
 
                 Vector3 movementToExecute = movement;
-                if (forwardTargetCommand && Vector3.Dot(m_Transform.forward, movement.normalized) < 0.5f)
+                if (forwardTargetCommand && movement.sqrMagnitude > 0.0001f)
                 {
-                    movementToExecute = Vector3.zero;
+                    float alignment = Vector3.Dot(m_Transform.forward, movement.normalized);
+                    float movementScale = Mathf.Lerp(m_MinimumMovementWhileTurning, 1f, Mathf.InverseLerp(-1f, 0.5f, alignment));
+                    movementToExecute *= movementScale;
                 }
-
                 Displace(deltaTime, in movementToExecute, isRun, navigationGuard);
                 GenAnimationAxis(in movementToExecute, out animAxis);
             }
@@ -411,7 +417,17 @@ namespace Controller
 
                 Vector3 displacement = horizontalDisplacement + m_GravityAcelleration * deltaTime;
 
+                Vector3 positionBeforeMove = m_Transform.position;
                 m_Controller.Move(displacement);
+                if (navigationGuard != null && navigationGuard.IsNavigationMovementTimingPending)
+                {
+                    Vector3 actualDisplacement = m_Transform.position - positionBeforeMove;
+                    actualDisplacement.y = 0f;
+                    if (actualDisplacement.sqrMagnitude > 0.000001f)
+                    {
+                        navigationGuard.NotifyNavigationMovementStarted(actualDisplacement);
+                    }
+                }
             }
 
             private void CaculateGravity(float deltaTime, out bool isAir)

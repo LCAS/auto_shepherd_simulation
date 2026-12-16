@@ -20,12 +20,16 @@ namespace Controller
         private bool m_IsJump;
         private Vector3 m_Target;
         private bool m_HasTarget;
+        private bool m_StopAtCurrentTarget = true;
+        private bool m_NavigationCommandPending;
+        private float m_NavigationSpeedMultiplier = 1f;
         private float m_NextDebugLogTime;
         private bool m_LoggedMissingMover;
         private Control m_NavigationGuard;
 
         public Vector3 CurrentTarget => m_Target;
         public bool HasTarget => m_HasTarget;
+        public float CloseEnoughDistance => closeEnoughDistance;
 
         private void Awake()
         {
@@ -36,6 +40,7 @@ namespace Controller
             {
                 m_Mover.SetSpeedMultiplier(Mathf.Max(0.01f, dogSpeedMultiplier));
             }
+            m_StopAtCurrentTarget = stopWhenArrived;
 
             if (enableDebugLogs)
             {
@@ -72,7 +77,7 @@ namespace Controller
                     m_NextDebugLogTime = Time.time + Mathf.Max(0.1f, debugLogInterval);
                 }
 
-                if (Vector3.Distance(transform.position, m_Target) <= closeEnoughDistance && stopWhenArrived)
+                if (Vector3.Distance(transform.position, m_Target) <= closeEnoughDistance && m_StopAtCurrentTarget)
                 {
                     ClearTarget();
                 }
@@ -85,6 +90,18 @@ namespace Controller
 
         public void SetTarget(Vector3 target)
         {
+            SetNavigationTarget(target, stopWhenArrived);
+        }
+
+        public bool SetNavigationTarget(Vector3 target, bool stopAtTarget)
+        {
+            if (m_HasTarget && (m_Target - target).sqrMagnitude <= 0.04f)
+            {
+                m_Target = target;
+                m_StopAtCurrentTarget = stopAtTarget;
+            return true;
+            }
+
             if (m_NavigationGuard == null)
             {
                 m_NavigationGuard = FindFirstObjectByType<Control>();
@@ -93,23 +110,33 @@ namespace Controller
             string rejectionReason = "navigation guard unavailable";
             if (m_NavigationGuard == null || !m_NavigationGuard.TryValidateMovementTarget(transform.position, target, out rejectionReason))
             {
-                ClearTarget();
+                if (!m_HasTarget)
+                {
+                    ClearTarget();
+                }
                 m_NavigationGuard?.NotifyMovementRejected(transform.position, target, rejectionReason ?? "navigation guard unavailable");
-                return;
+                return false;
             }
 
             m_Target = target;
             m_HasTarget = true;
+            m_StopAtCurrentTarget = stopAtTarget;
+            m_NavigationCommandPending = true;
 
             if (enableDebugLogs)
             {
                 Debug.Log($"[DogController] New target set to {target}", this);
             }
+            return true;
         }
 
         public void ClearTarget()
         {
             m_HasTarget = false;
+            m_NavigationCommandPending = false;
+            m_StopAtCurrentTarget = stopWhenArrived;
+            m_NavigationSpeedMultiplier = 1f;
+            m_Mover?.SetSpeedMultiplier(Mathf.Max(0.01f, dogSpeedMultiplier));
             SetIdleInput();
 
             if (enableDebugLogs)
@@ -146,7 +173,20 @@ namespace Controller
             if (m_Mover != null)
             {
                 m_Mover.SetInput(in m_Axis, in destination, in m_IsRun, m_IsJump);
+                if (m_NavigationCommandPending)
+                {
+                    m_NavigationGuard?.RecordMovementCommandIssued(destination);
+                    m_NavigationCommandPending = false;
+                }
             }
+        }
+
+        public void SetFlockTraversalMode(bool enabled, float speedMultiplier = 0.75f)
+        {
+            float multiplier = enabled ? Mathf.Clamp(speedMultiplier, 0.1f, 1f) : 1f;
+            if (Mathf.Approximately(multiplier, m_NavigationSpeedMultiplier)) return;
+            m_NavigationSpeedMultiplier = multiplier;
+            m_Mover?.SetSpeedMultiplier(Mathf.Max(0.01f, dogSpeedMultiplier * m_NavigationSpeedMultiplier));
         }
 
         private void HandleManualInput()

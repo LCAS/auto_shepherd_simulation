@@ -456,6 +456,46 @@ public class FenceManager : MonoBehaviour
         return worldBoundary.Count >= 3;
     }
 
+    public void GetPhysicalFenceColliders(List<Collider> colliders, int robotLayer)
+    {
+        if (colliders == null) return;
+        colliders.Clear();
+
+        Collider[] candidates;
+        if (fenceParent != null)
+        {
+            candidates = fenceParent.GetComponentsInChildren<Collider>(true);
+        }
+        else
+        {
+            GameObject[] fenceObjects = GameObject.FindGameObjectsWithTag(FenceTag);
+            List<Collider> found = new List<Collider>();
+            for (int i = 0; i < fenceObjects.Length; i++)
+            {
+                found.AddRange(fenceObjects[i].GetComponentsInChildren<Collider>(true));
+            }
+            candidates = found.ToArray();
+        }
+
+        int raycastMask = Physics.DefaultRaycastLayers;
+        for (int i = 0; i < candidates.Length; i++)
+        {
+            Collider collider = candidates[i];
+            if (collider == null || !collider.enabled || collider.isTrigger || !collider.gameObject.activeInHierarchy || !IsFenceCollider(collider))
+            {
+                continue;
+            }
+
+            int layerBit = 1 << collider.gameObject.layer;
+            if ((raycastMask & layerBit) == 0 || Physics.GetIgnoreLayerCollision(robotLayer, collider.gameObject.layer))
+            {
+                continue;
+            }
+
+            colliders.Add(collider);
+        }
+    }
+
     private void CacheLocalBoundary(List<Vector3> localBoundary)
     {
         _cachedLocalBoundary.Clear();

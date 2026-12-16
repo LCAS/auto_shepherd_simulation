@@ -526,6 +526,135 @@ namespace AutoShepherdTests
         }
 
         [Test]
+        public void PlannerRoutesAroundPhysicalFenceFootprintInsideYamlField()
+        {
+            List<Vector3> boundary = Rectangle(0f, 0f, 20f, 20f);
+            List<List<Vector2>> fenceFootprints = new List<List<Vector2>>
+            {
+                new List<Vector2>
+                {
+                    new Vector2(9f, 6f), new Vector2(11f, 6f),
+                    new Vector2(11f, 14f), new Vector2(9f, 14f)
+                }
+            };
+            Vector3 start = new Vector3(3f, 0f, 10f);
+            Vector3 goal = new Vector3(17f, 0f, 10f);
+
+            Assert.That(AutoShepherdPathPlanner.IsNavigable(new Vector3(10f, 0f, 10f), boundary, 1f, fenceFootprints, 1f), Is.False);
+            Assert.That(AutoShepherdPathPlanner.TryPlan(
+                boundary, fenceFootprints, 1f, start, goal, null, 1f, 0.5f, 2f, 12f,
+                Vector3.zero, false, 12000, out List<Vector3> path), Is.True);
+            Assert.That(AutoShepherdPathPlanner.ValidatePath(path, boundary, 1f, fenceFootprints, 1f), Is.True);
+            Assert.That(path.Exists(point => point.z <= 5.05f || point.z >= 14.95f), Is.True);
+        }
+
+        [Test]
+        public void PlannerRelaxesFlockCostWhenAvoidanceDetourIsDisproportionate()
+        {
+            List<Vector3> boundary = Rectangle(0f, 0f, 30f, 20f);
+            List<List<Vector3>> clusters = new List<List<Vector3>>
+            {
+                new List<Vector3>
+                {
+                    new Vector3(13f, 0f, 10f), new Vector3(14f, 0f, 10f),
+                    new Vector3(15f, 0f, 10f), new Vector3(16f, 0f, 10f),
+                    new Vector3(17f, 0f, 10f)
+                }
+            };
+            Vector3 start = new Vector3(2f, 0f, 10f);
+            Vector3 goal = new Vector3(28f, 0f, 10f);
+
+            Assert.That(AutoShepherdPathPlanner.TryPlanWithFlockFallback(
+                boundary, null, 0f, start, goal, clusters, 1f, 0.5f, 2f, 40f, 0.1f, 1.05f,
+                Vector3.zero, false, true, 12000, out List<Vector3> path, out int avoidanceLevel), Is.True);
+            Assert.That(avoidanceLevel, Is.EqualTo(1));
+            Assert.That(AutoShepherdPathPlanner.ValidatePath(path, boundary, 1f), Is.True);
+        }
+
+        [Test]
+        public void RotatedMeshFenceFootprintFeedsTheNavigationPlanner()
+        {
+            GameObject fenceObject = new GameObject("RotatedFenceCollider");
+            fenceObject.transform.position = new Vector3(0f, 0f, 0f);
+            fenceObject.transform.rotation = Quaternion.Euler(0f, 45f, 0f);
+            Mesh mesh = new Mesh
+            {
+                vertices = new[]
+                {
+                    new Vector3(-5f, 0f, -0.1f), new Vector3(5f, 0f, -0.1f),
+                    new Vector3(5f, 1f, -0.1f), new Vector3(-5f, 1f, -0.1f),
+                    new Vector3(-5f, 0f, 0.1f), new Vector3(5f, 0f, 0.1f),
+                    new Vector3(5f, 1f, 0.1f), new Vector3(-5f, 1f, 0.1f)
+                },
+                triangles = new[]
+                {
+                    0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7,
+                    0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5,
+                    2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7
+                }
+            };
+            mesh.RecalculateBounds();
+            MeshCollider collider = fenceObject.AddComponent<MeshCollider>();
+            collider.sharedMesh = mesh;
+            List<Vector2> footprint = new List<Vector2>();
+
+            Assert.That(AutoShepherdFenceGeometry.TryBuildWorldFootprint(collider, footprint), Is.True);
+            List<List<Vector2>> obstacles = new List<List<Vector2>> { footprint };
+            Assert.That(AutoShepherdPathPlanner.IsClearOfObstacles(Vector3.zero, obstacles, 0.75f), Is.False);
+            Assert.That(AutoShepherdPathPlanner.IsClearOfObstacles(new Vector3(3f, 0f, 3f), obstacles, 0.75f), Is.True);
+
+            List<Vector3> boundary = Rectangle(-15f, -15f, 15f, 15f);
+            Vector3 start = new Vector3(-10f, 0f, 0f);
+            Vector3 goal = new Vector3(10f, 0f, 0f);
+            Assert.That(AutoShepherdPathPlanner.TryPlan(
+                boundary, obstacles, 0.75f, start, goal, null,
+                1f, 0.5f, 2f, 12f, Vector3.zero, false, 12000, out List<Vector3> path), Is.True);
+            Assert.That(AutoShepherdPathPlanner.ValidatePath(path, boundary, 1f, obstacles, 0.75f), Is.True);
+            Assert.That(path.Exists(point => Mathf.Abs(point.z) > 1.5f), Is.True);
+
+            fenceObject.tag = "Fence";
+            GameObject controlObject = new GameObject("TestPhysicalFenceControl");
+            Control control = controlObject.AddComponent<Control>();
+            List<Vector2> fieldPolygon = (List<Vector2>)typeof(Control)
+                .GetField("m_FieldPolygon", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(control);
+            for (int i = 0; i < boundary.Count; i++) fieldPolygon.Add(new Vector2(boundary[i].x, boundary[i].z));
+            typeof(Control).GetField("m_HasFieldPolygon", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(control, true);
+            List<List<Vector2>> controlObstacles = (List<List<Vector2>>)typeof(Control)
+                .GetField("m_FenceObstacleFootprints", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(control);
+            controlObstacles.Add(footprint);
+
+            Assert.That(control.TryValidateMovementTarget(start, goal, out _), Is.False);
+            MethodInfo routeMethod = typeof(Control).GetMethod("TryGetNavigationWaypoint", BindingFlags.Instance | BindingFlags.NonPublic);
+            object[] routeArguments = { start, goal, null, Vector3.zero, Vector3.zero };
+            Assert.That((bool)routeMethod.Invoke(control, routeArguments), Is.True);
+            List<Vector3> controlPath = (List<Vector3>)typeof(Control)
+                .GetField("m_NavigationPath", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(control);
+            Assert.That(controlPath.Exists(point => Mathf.Abs(point.z) > 1.5f), Is.True);
+
+            Object.DestroyImmediate(controlObject);
+            Object.DestroyImmediate(fenceObject);
+            Object.DestroyImmediate(mesh);
+        }
+
+        [Test]
+        public void PhysicalFenceEscapeMustIncreaseClearanceMonotonically()
+        {
+            List<List<Vector2>> obstacles = new List<List<Vector2>>
+            {
+                new List<Vector2>
+                {
+                    new Vector2(9f, 6f), new Vector2(11f, 6f),
+                    new Vector2(11f, 14f), new Vector2(9f, 14f)
+                }
+            };
+
+            Assert.That(AutoShepherdPathPlanner.IsMonotonicObstacleEscape(
+                new Vector3(10f, 0f, 10f), new Vector3(12.5f, 0f, 10f), obstacles, 1f), Is.True);
+            Assert.That(AutoShepherdPathPlanner.IsMonotonicObstacleEscape(
+                new Vector3(10f, 0f, 10f), new Vector3(10.5f, 0f, 10f), obstacles, 1f), Is.False);
+        }
+
+        [Test]
         public void PlannerRoutesAroundFlockClusterDuringRepositioning()
         {
             List<Vector3> boundary = Rectangle(0f, 0f, 24f, 24f);
@@ -759,9 +888,15 @@ namespace AutoShepherdTests
                 typeof(Control).GetField("m_BoundaryFollowGoal", BindingFlags.Instance | BindingFlags.NonPublic)
                     .SetValue(control, new Vector3(10018f, 0f, 10010f));
                 typeof(Control).GetField("m_HasBoundaryFollowGoal", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(control, true);
+                typeof(Control).GetField("m_BoundaryFollowActive", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(control, true);
+                typeof(Control).GetField("m_BoundaryFollowOnPhysicalObstacle", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(control, false);
+                typeof(Control).GetField("m_BoundaryFollowEdgeIndex", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(control, 1);
+                typeof(Control).GetField("m_BoundaryFollowEdgeT", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(control, 0.5f);
+                typeof(Control).GetField("m_HasBoundaryFollowWaypoint", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(control, false);
                 object[] repeatedTargetArguments = { dogPosition, validatedGoal, validatedGoal, new Vector3(10018f, 0f, 10010f), null };
                 Assert.That((bool)findAlternative.Invoke(control, repeatedTargetArguments), Is.True);
-                Assert.That(((Vector3)repeatedTargetArguments[4]).z, Is.GreaterThan(dogPosition.z));
+                Vector3 repeatedWaypoint = (Vector3)repeatedTargetArguments[4];
+                Assert.That(repeatedWaypoint.z, Is.GreaterThan(dogPosition.z));
 
                 fenceObject.transform.position = new Vector3(10019.5f, 0.6f, 10019.25f);
                 Physics.SyncTransforms();
@@ -834,8 +969,13 @@ namespace AutoShepherdTests
                 MethodInfo getWaypoint = typeof(Control).GetMethod("TryGetNavigationWaypoint", BindingFlags.Instance | BindingFlags.NonPublic);
                 object[] arguments = { routeStart, routeGoal, null, Vector3.zero, null };
                 bool accepted = (bool)getWaypoint.Invoke(control, arguments);
-                Assert.That(accepted, Is.False);
-                Assert.That((bool)typeof(Control).GetField("m_HasNavigationPath", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(control), Is.False);
+                Assert.That(accepted, Is.True);
+                Assert.That(AutoShepherdPathPlanner.IsSegmentNavigable(routeStart, routeGoal, worldBoundary, 1.6f), Is.False);
+                List<Vector3> replannedPath = (List<Vector3>)typeof(Control)
+                    .GetField("m_NavigationPath", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(control);
+                Assert.That((bool)typeof(Control).GetField("m_HasNavigationPath", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(control), Is.True);
+                Assert.That(AutoShepherdPathPlanner.ValidatePath(replannedPath, worldBoundary, 1.6f), Is.True);
+                Assert.That(replannedPath.Exists(point => point.z < 4f), Is.True);
             }
             finally
             {
@@ -1175,6 +1315,73 @@ namespace AutoShepherdTests
         }
 
         [Test]
+        public void DogBeginsMovingTowardTargetWhileStillTurning()
+        {
+            Vector3 previousGravity = Physics.gravity;
+            Physics.gravity = Vector3.zero;
+            Vector3 origin = new Vector3(10000f, 0f, 10000f);
+
+            try
+            {
+                using (DogMovementHarness harness = CreateDogMovementHarness(origin, Quaternion.identity))
+                {
+                    typeof(CreatureMover).GetField("m_RotateSpeed", BindingFlags.Instance | BindingFlags.NonPublic)
+                        .SetValue(harness.Dog.GetComponent<CreatureMover>(), 90f);
+                    Vector3 target = origin + Vector3.right * 4f;
+                    harness.Dog.SetTarget(target);
+                    harness.DriveTowardsTarget(target);
+
+                    harness.Advance(0.01f);
+                    Vector3 displacement = harness.Dog.transform.position - origin;
+                    displacement.y = 0f;
+                    Assert.That(displacement.x, Is.GreaterThan(0.01f));
+                    Assert.That(Mathf.Abs(displacement.z), Is.LessThan(0.001f));
+                }
+            }
+            finally
+            {
+                Physics.gravity = previousGravity;
+            }
+        }
+
+        [Test]
+        public void DogHandsOverTargetsWithoutStoppingOrDroppingValidMovement()
+        {
+            Vector3 previousGravity = Physics.gravity;
+            Physics.gravity = Vector3.zero;
+            Vector3 origin = new Vector3(10000f, 0f, 10000f);
+
+            try
+            {
+                using (DogMovementHarness harness = CreateDogMovementHarness(origin, Quaternion.identity))
+                {
+                    Vector3 firstTarget = origin + Vector3.forward * 4f;
+                    harness.Dog.SetNavigationTarget(firstTarget, false);
+                    harness.DriveTowardsTarget(firstTarget);
+                    harness.Advance(0.01f);
+
+                    Vector3 replacement = firstTarget + Vector3.right * 3f;
+                    harness.Dog.SetNavigationTarget(replacement, false);
+                    Assert.That(harness.Dog.CurrentTarget, Is.EqualTo(replacement));
+
+                    harness.Dog.SetNavigationTarget(new Vector3(10050f, 0f, 10050f), false);
+                    Assert.That(harness.Dog.HasTarget, Is.True);
+                    Assert.That(harness.Dog.CurrentTarget, Is.EqualTo(replacement));
+
+                    Vector3 intermediate = harness.Dog.transform.position + Vector3.forward * 0.5f;
+                    harness.Dog.SetNavigationTarget(intermediate, false);
+                    typeof(DogController).GetMethod("Update", BindingFlags.Instance | BindingFlags.NonPublic)
+                        .Invoke(harness.Dog, null);
+                    Assert.That(harness.Dog.HasTarget, Is.True);
+                }
+            }
+            finally
+            {
+                Physics.gravity = previousGravity;
+            }
+        }
+
+        [Test]
         public void DogTraversesSequentialValidatedWaypointsAcrossTurns()
         {
             Vector3 previousGravity = Physics.gravity;
@@ -1374,6 +1581,74 @@ namespace AutoShepherdTests
             Assert.That(dogRig.localRotation, Is.EqualTo(Quaternion.identity));
             Assert.That(animator, Is.Not.Null);
             Assert.That(animator.applyRootMotion, Is.False);
+        }
+
+        [Test]
+        public void OriginalDesiredMarkerShowsUnclampedTargetWhenLowLevelRequestIsRejected()
+        {
+            GameObject controlObject = new GameObject("TestControl");
+            Control control = controlObject.AddComponent<Control>();
+            GameObject visualsRoot = new GameObject("TestDebugVisuals");
+            GameObject dogObject = new GameObject("TestDog");
+            DogController dog = dogObject.AddComponent<DogController>();
+            GameObject chosenPrefab = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Prefabs/Chosen Position.prefab");
+            Assert.That(chosenPrefab, Is.Not.Null);
+
+            typeof(Control).GetField("enableDebugLogs", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(control, false);
+            typeof(Control).GetField("chosenPositionPrefab", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(control, chosenPrefab);
+            typeof(Control).GetField("debugVisualsRoot", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(control, visualsRoot.transform);
+            typeof(Control).GetField("projectDebugVisualsToGround", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(control, false);
+            typeof(DogController).GetField("enableDebugLogs", BindingFlags.Instance | BindingFlags.NonPublic).SetValue(dog, false);
+
+            Vector3 rawDesiredTarget = new Vector3(10000f, 3f, 10000f);
+            Vector3 acceptedLowLevelTarget = new Vector3(10f, 2f, 10f);
+            MethodInfo renderAccepted = typeof(Control).GetMethod("RenderChosenVisual", BindingFlags.Instance | BindingFlags.NonPublic);
+            MethodInfo renderOriginal = typeof(Control).GetMethod("RenderOriginalDesiredTargetVisual", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.That(renderAccepted, Is.Not.Null);
+            Assert.That(renderOriginal, Is.Not.Null);
+
+            try
+            {
+                renderAccepted.Invoke(control, new object[] { acceptedLowLevelTarget });
+                renderOriginal.Invoke(control, new object[] { rawDesiredTarget });
+
+                Transform largeMarker = (Transform)typeof(Control).GetField("m_ChosenVisual", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(control);
+                Transform smallMarker = (Transform)typeof(Control).GetField("m_OriginalDesiredTargetVisual", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(control);
+                Assert.That(largeMarker, Is.Not.Null);
+                Assert.That(smallMarker, Is.Not.Null);
+                Assert.That(largeMarker.gameObject.activeSelf, Is.True);
+                Assert.That(smallMarker.gameObject.activeSelf, Is.True);
+                Assert.That(largeMarker.position, Is.EqualTo(new Vector3(acceptedLowLevelTarget.x, acceptedLowLevelTarget.y + 0.05f, acceptedLowLevelTarget.z)));
+                Assert.That(smallMarker.position, Is.EqualTo(new Vector3(rawDesiredTarget.x, rawDesiredTarget.y + 0.05f, rawDesiredTarget.z)));
+                Assert.That(smallMarker.localScale.x / largeMarker.localScale.x, Is.EqualTo(1f / 3f).Within(0.0001f));
+                Assert.That(smallMarker.localScale.z / largeMarker.localScale.z, Is.EqualTo(1f / 3f).Within(0.0001f));
+
+                Renderer smallRenderer = smallMarker.GetComponent<Renderer>();
+                MaterialPropertyBlock properties = new MaterialPropertyBlock();
+                smallRenderer.GetPropertyBlock(properties);
+                Color markerColor = properties.GetColor("_BaseColor");
+                Assert.That(markerColor.r, Is.EqualTo(1f).Within(0.001f));
+                Assert.That(markerColor.g, Is.EqualTo(0.45f).Within(0.001f));
+                Assert.That(markerColor.b, Is.EqualTo(0.05f).Within(0.001f));
+                Assert.That(markerColor.a, Is.EqualTo(1f).Within(0.001f));
+
+                Vector3 nextRawDesiredTarget = rawDesiredTarget + Vector3.right * 2f;
+                renderOriginal.Invoke(control, new object[] { nextRawDesiredTarget });
+                Assert.That(typeof(Control).GetField("m_OriginalDesiredTargetVisual", BindingFlags.Instance | BindingFlags.NonPublic)
+                    .GetValue(control), Is.SameAs(smallMarker));
+                Assert.That(smallMarker.position, Is.EqualTo(new Vector3(nextRawDesiredTarget.x, nextRawDesiredTarget.y + 0.05f, nextRawDesiredTarget.z)));
+
+                dog.SetTarget(nextRawDesiredTarget);
+                Assert.That(dog.HasTarget, Is.False);
+                Assert.That(smallMarker.gameObject.activeSelf, Is.True);
+                Assert.That(smallMarker.position, Is.EqualTo(new Vector3(nextRawDesiredTarget.x, nextRawDesiredTarget.y + 0.05f, nextRawDesiredTarget.z)));
+            }
+            finally
+            {
+                Object.DestroyImmediate(dogObject);
+                Object.DestroyImmediate(controlObject);
+                Object.DestroyImmediate(visualsRoot);
+            }
         }
 
         private static GameObject CreateSlopedGround()

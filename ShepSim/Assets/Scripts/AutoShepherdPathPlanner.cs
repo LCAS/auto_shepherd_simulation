@@ -25,6 +25,20 @@ namespace AutoShepherd
             }
         }
 
+        private readonly struct ClusterInfluence
+        {
+            public readonly Vector2 center;
+            public readonly float radius;
+            public readonly float density;
+
+            public ClusterInfluence(Vector2 clusterCenter, float clusterRadius, float clusterDensity)
+            {
+                center = clusterCenter;
+                radius = clusterRadius;
+                density = clusterDensity;
+            }
+        }
+
         private sealed class MinHeap
         {
             private readonly List<QueueEntry> _entries = new List<QueueEntry>();
@@ -82,12 +96,34 @@ namespace AutoShepherd
             int maximumExpandedNodes,
             out List<Vector3> path)
         {
+            return TryPlan(boundary, null, 0f, start, goal, clusters, boundaryPadding, cellSize, sheepClearance,
+                clusterCostWeight, intendedClusterCenter, allowApproachToIntendedCluster, maximumExpandedNodes, out path);
+        }
+
+        public static bool TryPlan(
+            IList<Vector3> boundary,
+            IList<List<Vector2>> obstacleFootprints,
+            float obstacleClearance,
+            Vector3 start,
+            Vector3 goal,
+            IList<List<Vector3>> clusters,
+            float boundaryPadding,
+            float cellSize,
+            float sheepClearance,
+            float clusterCostWeight,
+            Vector3 intendedClusterCenter,
+            bool allowApproachToIntendedCluster,
+            int maximumExpandedNodes,
+            out List<Vector3> path)
+        {
             path = new List<Vector3>();
-            if (boundary == null || boundary.Count < 3 || !IsNavigable(start, boundary, boundaryPadding) || !IsNavigable(goal, boundary, boundaryPadding))
+            if (boundary == null || boundary.Count < 3 || !IsNavigable(start, boundary, boundaryPadding, obstacleFootprints, obstacleClearance) ||
+                !IsNavigable(goal, boundary, boundaryPadding, obstacleFootprints, obstacleClearance))
             {
                 return false;
             }
 
+            List<ClusterInfluence> clusterInfluences = BuildClusterInfluences(clusters);
             float spacing = Mathf.Max(0.25f, cellSize);
             Vector2 min = new Vector2(boundary[0].x, boundary[0].z);
             Vector2 max = min;
@@ -117,10 +153,11 @@ namespace AutoShepherd
                 {
                     int index = z * width + x;
                     Vector2 point = GridPoint(x, z, min, spacing);
-                    walkable[index] = IsNavigable(new Vector3(point.x, start.y, point.y), boundary, boundaryPadding);
+                    walkable[index] = IsNavigable(
+                        new Vector3(point.x, start.y, point.y), boundary, boundaryPadding, obstacleFootprints, obstacleClearance);
                     if (walkable[index])
                     {
-                        penalties[index] = ClusterPenalty(point, clusters, sheepClearance, clusterCostWeight, intendedClusterCenter, allowApproachToIntendedCluster);
+                        penalties[index] = ClusterPenalty(point, clusterInfluences, sheepClearance, clusterCostWeight, intendedClusterCenter, allowApproachToIntendedCluster);
                     }
                 }
             }
@@ -135,8 +172,8 @@ namespace AutoShepherd
             Vector2 snappedGoalPoint = GridPoint(goalIndex % width, goalIndex / width, min, spacing);
             Vector3 snappedStart = new Vector3(snappedStartPoint.x, start.y, snappedStartPoint.y);
             Vector3 snappedGoal = new Vector3(snappedGoalPoint.x, goal.y, snappedGoalPoint.y);
-            if (!IsSegmentNavigable(start, snappedStart, boundary, boundaryPadding) ||
-                !IsSegmentNavigable(snappedGoal, goal, boundary, boundaryPadding)) return false;
+            if (!IsSegmentNavigable(start, snappedStart, boundary, boundaryPadding, obstacleFootprints, obstacleClearance) ||
+                !IsSegmentNavigable(snappedGoal, goal, boundary, boundaryPadding, obstacleFootprints, obstacleClearance)) return false;
 
             float[] scores = new float[count];
             int[] parents = new int[count];
@@ -168,9 +205,10 @@ namespace AutoShepherd
                     {
                         path[0] = start;
                     }
-                    SimplifyPath(path, boundary, boundaryPadding, penalties, min, spacing, width, clusters, sheepClearance, clusterCostWeight, intendedClusterCenter, allowApproachToIntendedCluster);
+                    SimplifyPath(path, boundary, boundaryPadding, obstacleFootprints, obstacleClearance, penalties, min, spacing, width,
+                        clusterInfluences, sheepClearance, clusterCostWeight, intendedClusterCenter, allowApproachToIntendedCluster);
                     path[path.Count - 1] = goal;
-                    return ValidatePath(path, boundary, boundaryPadding);
+                    return ValidatePath(path, boundary, boundaryPadding, obstacleFootprints, obstacleClearance);
                 }
 
                 closed[current] = true;
@@ -185,6 +223,12 @@ namespace AutoShepherd
                     if (nx < 0 || nx >= width || nz < 0 || nz >= height) continue;
                     int next = nz * width + nx;
                     if (!walkable[next] || closed[next]) continue;
+                    Vector2 currentPoint = GridPoint(x, z, min, spacing);
+                    Vector2 nextPoint = GridPoint(nx, nz, min, spacing);
+                    if (!IsSegmentNavigable(
+                        new Vector3(currentPoint.x, start.y, currentPoint.y),
+                        new Vector3(nextPoint.x, start.y, nextPoint.y),
+                        boundary, boundaryPadding, obstacleFootprints, obstacleClearance)) continue;
                     if (offset.x != 0 && offset.y != 0 &&
                         (!walkable[z * width + nx] || !walkable[nz * width + x])) continue;
 
@@ -200,23 +244,171 @@ namespace AutoShepherd
             return false;
         }
 
+        public static bool TryPlanWithFlockFallback(
+            IList<Vector3> boundary,
+            IList<List<Vector2>> obstacleFootprints,
+            float obstacleClearance,
+            Vector3 start,
+            Vector3 goal,
+            IList<List<Vector3>> clusters,
+            float boundaryPadding,
+            float cellSize,
+            float sheepClearance,
+            float normalTraversalCost,
+            float reducedTraversalCost,
+            float maximumAvoidanceDetour,
+            Vector3 intendedClusterCenter,
+            bool allowApproachToIntendedCluster,
+            bool allowDirectTraversalFallback,
+            int maximumExpandedNodes,
+            out List<Vector3> path,
+            out int avoidanceLevel)
+        {
+            path = null;
+            avoidanceLevel = 0;
+            float directDistance = Mathf.Max(1f, PlanarDistance(start, goal));
+            float acceptableDistance = directDistance * Mathf.Max(1f, maximumAvoidanceDetour);
+            List<Vector3> bestPath = null;
+            float bestLength = float.PositiveInfinity;
+
+            if (TryPlan(boundary, obstacleFootprints, obstacleClearance, start, goal, clusters, boundaryPadding,
+                cellSize, sheepClearance, normalTraversalCost, intendedClusterCenter, allowApproachToIntendedCluster,
+                maximumExpandedNodes, out List<Vector3> normalPath))
+            {
+                bestPath = normalPath;
+                bestLength = GetPathLength(normalPath);
+                if (bestLength <= acceptableDistance)
+                {
+                    path = normalPath;
+                    return true;
+                }
+            }
+
+            float reducedCost = Mathf.Min(Mathf.Max(0f, normalTraversalCost), Mathf.Max(0f, reducedTraversalCost));
+            if (!Mathf.Approximately(reducedCost, Mathf.Max(0f, normalTraversalCost)) &&
+                TryPlan(boundary, obstacleFootprints, obstacleClearance, start, goal, clusters, boundaryPadding,
+                    cellSize, sheepClearance, reducedCost, intendedClusterCenter, allowApproachToIntendedCluster,
+                    maximumExpandedNodes, out List<Vector3> reducedPath))
+            {
+                float reducedLength = GetPathLength(reducedPath);
+                if (reducedLength < bestLength)
+                {
+                    bestPath = reducedPath;
+                    bestLength = reducedLength;
+                    avoidanceLevel = 1;
+                }
+                if (reducedLength <= acceptableDistance)
+                {
+                    path = reducedPath;
+                    avoidanceLevel = 1;
+                    return true;
+                }
+            }
+
+            if (allowDirectTraversalFallback && clusters != null && clusters.Count > 0 &&
+                TryPlan(boundary, obstacleFootprints, obstacleClearance, start, goal, clusters, boundaryPadding,
+                    cellSize, sheepClearance, 0f, intendedClusterCenter, allowApproachToIntendedCluster,
+                    maximumExpandedNodes, out List<Vector3> directPath))
+            {
+                path = directPath;
+                avoidanceLevel = 2;
+                return true;
+            }
+
+            if (bestPath == null) return false;
+            path = bestPath;
+            return true;
+        }
+
+        private static float GetPathLength(IList<Vector3> path)
+        {
+            float length = 0f;
+            for (int i = 1; i < path.Count; i++)
+            {
+                length += PlanarDistance(path[i - 1], path[i]);
+            }
+            return length;
+        }
+
         public static bool ValidatePath(IList<Vector3> path, IList<Vector3> boundary, float boundaryPadding)
+        {
+            return ValidatePath(path, boundary, boundaryPadding, null, 0f);
+        }
+
+        public static bool ValidatePath(
+            IList<Vector3> path,
+            IList<Vector3> boundary,
+            float boundaryPadding,
+            IList<List<Vector2>> obstacleFootprints,
+            float obstacleClearance)
         {
             if (path == null || path.Count == 0) return false;
             for (int i = 0; i < path.Count; i++)
             {
-                if (!IsNavigable(path[i], boundary, boundaryPadding)) return false;
-                if (i > 0 && !IsSegmentNavigable(path[i - 1], path[i], boundary, boundaryPadding)) return false;
+                if (!IsNavigable(path[i], boundary, boundaryPadding, obstacleFootprints, obstacleClearance)) return false;
+                if (i > 0 && !IsSegmentNavigable(path[i - 1], path[i], boundary, boundaryPadding, obstacleFootprints, obstacleClearance)) return false;
             }
             return true;
         }
 
         public static bool IsNavigable(Vector3 point, IList<Vector3> boundary, float padding)
         {
+            return IsNavigable(point, boundary, padding, null, 0f);
+        }
+
+        public static bool IsNavigable(
+            Vector3 point,
+            IList<Vector3> boundary,
+            float padding,
+            IList<List<Vector2>> obstacleFootprints,
+            float obstacleClearance)
+        {
             if (boundary == null || boundary.Count < 3) return false;
             Vector2 planar = new Vector2(point.x, point.z);
             if (!IsInside(planar, boundary)) return false;
-            return DistanceToBoundary(planar, boundary) + 0.0001f >= Mathf.Max(0f, padding);
+            if (DistanceToBoundary(planar, boundary) + 0.0001f < Mathf.Max(0f, padding)) return false;
+            return !IsInsideExpandedObstacle(planar, obstacleFootprints, obstacleClearance);
+        }
+
+        public static bool IsClearOfObstacles(Vector3 point, IList<List<Vector2>> obstacleFootprints, float obstacleClearance)
+        {
+            return !IsInsideExpandedObstacle(new Vector2(point.x, point.z), obstacleFootprints, obstacleClearance);
+        }
+
+        public static bool IsMonotonicObstacleEscape(
+            Vector3 start,
+            Vector3 end,
+            IList<List<Vector2>> obstacleFootprints,
+            float obstacleClearance)
+        {
+            if (obstacleFootprints == null || obstacleFootprints.Count == 0 ||
+                IsClearOfObstacles(start, obstacleFootprints, obstacleClearance) ||
+                !IsClearOfObstacles(end, obstacleFootprints, obstacleClearance)) return false;
+
+            float distance = Vector2.Distance(new Vector2(start.x, start.z), new Vector2(end.x, end.z));
+            int samples = Mathf.Max(1, Mathf.CeilToInt(distance / 0.2f));
+            for (int obstacleIndex = 0; obstacleIndex < obstacleFootprints.Count; obstacleIndex++)
+            {
+                List<Vector2> footprint = obstacleFootprints[obstacleIndex];
+                if (footprint == null || footprint.Count < 3) continue;
+                float previous = SignedDistanceToFootprint(new Vector2(start.x, start.z), footprint);
+                bool startsBlocked = previous < obstacleClearance;
+                for (int sample = 1; sample <= samples; sample++)
+                {
+                    Vector3 point = Vector3.Lerp(start, end, sample / (float)samples);
+                    float current = SignedDistanceToFootprint(new Vector2(point.x, point.z), footprint);
+                    if (startsBlocked)
+                    {
+                        if (current + 0.0001f < previous) return false;
+                    }
+                    else if (current < obstacleClearance)
+                    {
+                        return false;
+                    }
+                    previous = current;
+                }
+            }
+            return true;
         }
 
         public static bool TrySelectNearestValidSample(Vector3 desired, IList<Vector3> validSamples, out Vector3 corrected)
@@ -238,11 +430,22 @@ namespace AutoShepherd
 
         public static bool IsSegmentNavigable(Vector3 start, Vector3 end, IList<Vector3> boundary, float padding)
         {
+            return IsSegmentNavigable(start, end, boundary, padding, null, 0f);
+        }
+
+        public static bool IsSegmentNavigable(
+            Vector3 start,
+            Vector3 end,
+            IList<Vector3> boundary,
+            float padding,
+            IList<List<Vector2>> obstacleFootprints,
+            float obstacleClearance)
+        {
             float distance = Vector2.Distance(new Vector2(start.x, start.z), new Vector2(end.x, end.z));
             int samples = Mathf.Max(1, Mathf.CeilToInt(distance / 0.25f));
             for (int i = 0; i <= samples; i++)
             {
-                if (!IsNavigable(Vector3.Lerp(start, end, i / (float)samples), boundary, padding)) return false;
+                if (!IsNavigable(Vector3.Lerp(start, end, i / (float)samples), boundary, padding, obstacleFootprints, obstacleClearance)) return false;
             }
             return true;
         }
@@ -264,11 +467,13 @@ namespace AutoShepherd
             List<Vector3> path,
             IList<Vector3> boundary,
             float padding,
+            IList<List<Vector2>> obstacleFootprints,
+            float obstacleClearance,
             float[] penalties,
             Vector2 min,
             float spacing,
             int width,
-            IList<List<Vector3>> clusters,
+            List<ClusterInfluence> clusterInfluences,
             float sheepClearance,
             float costWeight,
             Vector3 intendedClusterCenter,
@@ -282,8 +487,8 @@ namespace AutoShepherd
                 int furthest = anchor + 1;
                 for (int candidate = path.Count - 1; candidate > anchor + 1; candidate--)
                 {
-                    if (IsSegmentNavigable(path[anchor], path[candidate], boundary, padding) &&
-                        HasLowClusterCost(path[anchor], path[candidate], penalties, min, spacing, width, clusters, sheepClearance, costWeight, intendedClusterCenter, allowApproach))
+                    if (IsSegmentNavigable(path[anchor], path[candidate], boundary, padding, obstacleFootprints, obstacleClearance) &&
+                        HasLowClusterCost(path[anchor], path[candidate], penalties, min, spacing, width, clusterInfluences, sheepClearance, costWeight, intendedClusterCenter, allowApproach))
                     {
                         furthest = candidate;
                         break;
@@ -303,7 +508,7 @@ namespace AutoShepherd
             Vector2 min,
             float spacing,
             int width,
-            IList<List<Vector3>> clusters,
+            List<ClusterInfluence> clusterInfluences,
             float sheepClearance,
             float costWeight,
             Vector3 intendedClusterCenter,
@@ -315,7 +520,7 @@ namespace AutoShepherd
             for (int i = 0; i <= samples; i++)
             {
                 Vector3 point = Vector3.Lerp(start, end, i / (float)samples);
-                float currentPenalty = ClusterPenalty(new Vector2(point.x, point.z), clusters, sheepClearance, costWeight, intendedClusterCenter, allowApproach);
+                float currentPenalty = ClusterPenalty(new Vector2(point.x, point.z), clusterInfluences, sheepClearance, costWeight, intendedClusterCenter, allowApproach);
                 if (currentPenalty > threshold) return false;
                 int x = Mathf.RoundToInt((point.x - min.x) / spacing);
                 int z = Mathf.RoundToInt((point.z - min.y) / spacing);
@@ -324,16 +529,10 @@ namespace AutoShepherd
             return true;
         }
 
-        private static float ClusterPenalty(
-            Vector2 point,
-            IList<List<Vector3>> clusters,
-            float sheepClearance,
-            float costWeight,
-            Vector3 intendedClusterCenter,
-            bool allowApproach)
+        private static List<ClusterInfluence> BuildClusterInfluences(IList<List<Vector3>> clusters)
         {
-            if (clusters == null) return 0f;
-            float total = 0f;
+            List<ClusterInfluence> influences = new List<ClusterInfluence>();
+            if (clusters == null) return influences;
             for (int i = 0; i < clusters.Count; i++)
             {
                 List<Vector3> cluster = clusters[i];
@@ -346,18 +545,78 @@ namespace AutoShepherd
                 {
                     radius = Mathf.Max(radius, Vector2.Distance(center, new Vector2(cluster[j].x, cluster[j].z)));
                 }
-
-                float distance = Vector2.Distance(point, center);
-                float influence = radius + Mathf.Max(0f, sheepClearance) + 1f;
-                if (distance >= influence) continue;
                 float density = Mathf.Min(2f, Mathf.Sqrt(cluster.Count) / 3f + 0.5f);
+                influences.Add(new ClusterInfluence(center, radius, density));
+            }
+            return influences;
+        }
+
+        private static float ClusterPenalty(
+            Vector2 point,
+            List<ClusterInfluence> clusterInfluences,
+            float sheepClearance,
+            float costWeight,
+            Vector3 intendedClusterCenter,
+            bool allowApproach)
+        {
+            float total = 0f;
+            for (int i = 0; i < clusterInfluences.Count; i++)
+            {
+                ClusterInfluence cluster = clusterInfluences[i];
+                float distance = Vector2.Distance(point, cluster.center);
+                float influence = cluster.radius + Mathf.Max(0f, sheepClearance) + 1f;
+                if (distance >= influence) continue;
                 float proximity = 1f - distance / Mathf.Max(0.1f, influence);
                 bool approachingRelevantCluster = allowApproach &&
-                    Vector2.Distance(center, new Vector2(intendedClusterCenter.x, intendedClusterCenter.z)) <= radius + 3f && distance >= radius;
+                    Vector2.Distance(cluster.center, new Vector2(intendedClusterCenter.x, intendedClusterCenter.z)) <= cluster.radius + 3f && distance >= cluster.radius;
                 float reduction = approachingRelevantCluster ? 0.3f : 1f;
-                total += Mathf.Min(20f, costWeight * density * proximity * proximity * reduction);
+                total += Mathf.Min(20f, costWeight * cluster.density * proximity * proximity * reduction);
             }
             return Mathf.Min(30f, total);
+        }
+
+        private static bool IsInsideExpandedObstacle(Vector2 point, IList<List<Vector2>> obstacles, float clearance)
+        {
+            if (obstacles == null || obstacles.Count == 0) return false;
+            float minimumDistance = Mathf.Max(0f, clearance);
+            for (int i = 0; i < obstacles.Count; i++)
+            {
+                List<Vector2> footprint = obstacles[i];
+                if (footprint == null || footprint.Count < 3) continue;
+                bool inside = false;
+                float nearest = float.PositiveInfinity;
+                for (int j = 0, k = footprint.Count - 1; j < footprint.Count; k = j++)
+                {
+                    Vector2 a = footprint[j];
+                    Vector2 b = footprint[k];
+                    if ((a.y > point.y) != (b.y > point.y) &&
+                        point.x < (b.x - a.x) * (point.y - a.y) / (b.y - a.y) + a.x) inside = !inside;
+                    Vector2 edge = footprint[(j + 1) % footprint.Count] - a;
+                    float denominator = edge.sqrMagnitude;
+                    float t = denominator > 0.000001f ? Mathf.Clamp01(Vector2.Dot(point - a, edge) / denominator) : 0f;
+                    nearest = Mathf.Min(nearest, Vector2.Distance(point, a + edge * t));
+                }
+                if (inside || nearest < minimumDistance) return true;
+            }
+            return false;
+        }
+
+        private static float SignedDistanceToFootprint(Vector2 point, IList<Vector2> footprint)
+        {
+            bool inside = false;
+            float nearest = float.PositiveInfinity;
+            for (int i = 0, j = footprint.Count - 1; i < footprint.Count; j = i++)
+            {
+                Vector2 a = footprint[i];
+                Vector2 b = footprint[j];
+                if ((a.y > point.y) != (b.y > point.y) &&
+                    point.x < (b.x - a.x) * (point.y - a.y) / (b.y - a.y) + a.x) inside = !inside;
+                Vector2 edge = footprint[(i + 1) % footprint.Count] - a;
+                float denominator = edge.sqrMagnitude;
+                float t = denominator > 0.000001f ? Mathf.Clamp01(Vector2.Dot(point - a, edge) / denominator) : 0f;
+                nearest = Mathf.Min(nearest, Vector2.Distance(point, a + edge * t));
+            }
+            return inside ? -nearest : nearest;
         }
 
         private static int ToGridIndex(Vector3 point, Vector2 min, float spacing, int width, int height)
