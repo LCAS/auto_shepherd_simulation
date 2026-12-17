@@ -3079,7 +3079,20 @@ namespace Controller
             float step = Mathf.Max(1.25f, EffectiveBoundaryPadding * 0.8f);
             float lookahead = Mathf.Max(boundaryFollowLookaheadDistance, step * 2f) +
                 Mathf.Clamp(m_BoundaryFallbackAttempts, 0, 6) * step;
-            float[] offsets = { 0f, lookahead, lookahead + step, lookahead + step * 2f, lookahead + step * 3.5f, lookahead + step * 5f };
+            List<Vector2> footprint = m_FenceObstacleFootprints[obstacleIndex];
+            float perimeter = 0f;
+            for (int edge = 0; edge < footprint.Count; edge++)
+            {
+                perimeter += Vector2.Distance(footprint[edge], footprint[(edge + 1) % footprint.Count]);
+            }
+            float searchDistance = Mathf.Min(Mathf.Max(0f, perimeter - 0.01f), Mathf.Max(lookahead + step * 2f, step * 4f));
+            float sampleSpacing = Mathf.Max(0.35f, navigationCellSize * 0.5f);
+            int sampleCount = Mathf.Clamp(Mathf.CeilToInt(searchDistance / sampleSpacing), 1, 16);
+            List<float> offsets = new List<float>(sampleCount + 1);
+            for (int sample = 0; sample <= sampleCount; sample++)
+            {
+                offsets.Add(searchDistance * sample / sampleCount);
+            }
             float bestScore = float.PositiveInfinity;
             int bestDirection = 0;
             int bestEdge = -1;
@@ -3089,7 +3102,7 @@ namespace Controller
             for (int pass = 0; pass < 2; pass++)
             {
                 int direction = GetBoundarySearchDirection(preferredDirection, pass);
-                for (int i = 0; i < offsets.Length; i++)
+                for (int i = 0; i < offsets.Count; i++)
                 {
                     m_LastPhysicalBoundaryCandidateChecks++;
                     if (!TryGetInsetPhysicalBoundaryPoint(obstacleIndex, startEdgeIndex, startEdgeT, direction, offsets[i], dogPosition.y,
