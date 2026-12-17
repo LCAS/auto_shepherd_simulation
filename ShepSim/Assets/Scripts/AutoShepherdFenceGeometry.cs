@@ -12,7 +12,7 @@ namespace AutoShepherd
             if (collider == null || !collider.enabled || collider.isTrigger || !collider.gameObject.activeInHierarchy) return false;
 
             MeshCollider meshCollider = collider as MeshCollider;
-            if (meshCollider != null && meshCollider.sharedMesh != null)
+            if (meshCollider != null && meshCollider.sharedMesh != null && meshCollider.sharedMesh.isReadable)
             {
                 try
                 {
@@ -28,6 +28,10 @@ namespace AutoShepherd
                     footprint.Clear();
                     AddBoundsCorners(collider.bounds, footprint);
                 }
+            }
+            else if (meshCollider != null)
+            {
+                AddBoundsCorners(collider.bounds, footprint);
             }
             else if (collider is BoxCollider box)
             {

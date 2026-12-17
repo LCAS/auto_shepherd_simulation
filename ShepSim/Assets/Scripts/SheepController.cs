@@ -202,6 +202,25 @@ namespace Ursaanimation.CubicFarmAnimals
 
         private void Update()
         {
+            if (!AutoShepherd.AutoShepherdLoopDiagnostics.Enabled)
+            {
+                UpdateCore();
+                return;
+            }
+
+            double startedAt = Time.realtimeSinceStartupAsDouble;
+            try
+            {
+                UpdateCore();
+            }
+            finally
+            {
+                AutoShepherd.AutoShepherdLoopDiagnostics.Record(AutoShepherd.AutoShepherdLoopComponent.SheepController, startedAt);
+            }
+        }
+
+        private void UpdateCore()
+        {
             // Refresh dog cache periodically rather than every frame
             _dogCacheTimer -= Time.deltaTime;
             if (_dogCacheTimer <= 0f)

@@ -64,8 +64,10 @@ namespace AutoShepherd
         public float targetRadius;
         public int sheepWithinPrimaryTarget;
         public float proportionWithinPrimaryTarget;
+        public float requiredPrimaryTargetProportion;
         public int sheepWithinOuterTolerance;
         public float proportionWithinOuterTolerance;
+        public float requiredOuterToleranceProportion;
         public float targetCompletionProgress;
         public int completedObjectives;
         public float currentObjectiveElapsedSeconds;
@@ -308,6 +310,25 @@ namespace AutoShepherd
         }
 
         private void Update()
+        {
+            if (!AutoShepherdLoopDiagnostics.Enabled)
+            {
+                UpdateCore();
+                return;
+            }
+
+            double startedAt = Time.realtimeSinceStartupAsDouble;
+            try
+            {
+                UpdateCore();
+            }
+            finally
+            {
+                AutoShepherdLoopDiagnostics.Record(AutoShepherdLoopComponent.FlockAnalysis, startedAt);
+            }
+        }
+
+        private void UpdateCore()
         {
             _elapsedSimulationSeconds += Time.deltaTime;
             _sampleTimer += Time.unscaledDeltaTime;
@@ -580,8 +601,10 @@ namespace AutoShepherd
             _snapshot.targetRadius = targetMetrics.targetRadius;
             _snapshot.sheepWithinPrimaryTarget = targetMetrics.sheepWithinPrimaryTarget;
             _snapshot.proportionWithinPrimaryTarget = targetMetrics.proportionWithinPrimaryTarget;
+            _snapshot.requiredPrimaryTargetProportion = targetObjective.RequiredPrimaryProportion;
             _snapshot.sheepWithinOuterTolerance = targetMetrics.sheepWithinOuterTolerance;
             _snapshot.proportionWithinOuterTolerance = targetMetrics.proportionWithinOuterTolerance;
+            _snapshot.requiredOuterToleranceProportion = targetObjective.RequiredOuterProportion;
             _snapshot.targetCompletionProgress = targetMetrics.completionProgress;
             _snapshot.completedObjectives = targetObjective.CompletedObjectives;
             _snapshot.currentObjectiveElapsedSeconds = targetObjective.CurrentObjectiveElapsedSeconds;

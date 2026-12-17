@@ -28,6 +28,12 @@ namespace AutoShepherd
         private int _lastHistoryCount = -1;
         private float _lastValue = float.NaN;
         private float _lastMaximum = float.NaN;
+        private float _lastLabelTime = float.NaN;
+        private int _lastRenderedHistoryCount = -1;
+        private float _lastRenderedSampleTime = float.NaN;
+        private float _lastRenderedSampleValue = float.NaN;
+        private Vector2 _lastRenderedSize = new Vector2(float.NaN, float.NaN);
+        private readonly List<Vector2> _pointBuffer = new List<Vector2>(128);
         private int _generatedVertexCount;
         private int _plottedSampleCount;
         private float _displayMinimum;
@@ -64,6 +70,10 @@ namespace AutoShepherd
             _lastHistoryCount = -1;
             _lastValue = float.NaN;
             _lastMaximum = float.NaN;
+            _lastLabelTime = float.NaN;
+            _lastRenderedHistoryCount = -1;
+            _lastRenderedSampleTime = float.NaN;
+            _lastRenderedSampleValue = float.NaN;
             SetVerticesDirty();
             UpdateLabels();
         }
@@ -89,11 +99,33 @@ namespace AutoShepherd
         {
             base.OnEnable();
             _refreshTimer = 0f;
+            _lastRenderedHistoryCount = -1;
+            _lastRenderedSampleTime = float.NaN;
+            _lastRenderedSampleValue = float.NaN;
             SetVerticesDirty();
             UpdateLabels();
         }
 
         private void Update()
+        {
+            if (!AutoShepherdLoopDiagnostics.Enabled)
+            {
+                UpdateCore();
+                return;
+            }
+
+            double startedAt = Time.realtimeSinceStartupAsDouble;
+            try
+            {
+                UpdateCore();
+            }
+            finally
+            {
+                AutoShepherdLoopDiagnostics.Record(AutoShepherdLoopComponent.DispersionGraph, startedAt);
+            }
+        }
+
+        private void UpdateCore()
         {
             _refreshTimer -= Time.unscaledDeltaTime;
             if (_refreshTimer > 0f)
@@ -103,10 +135,53 @@ namespace AutoShepherd
 
             _refreshTimer = graphUpdateInterval;
             UpdateLabels();
-            SetVerticesDirty();
+            if (analysis == null || analysis.DispersionHistory == null || analysis.DispersionHistory.Count == 0)
+            {
+                if (_lastRenderedHistoryCount != 0)
+                {
+                    _lastRenderedHistoryCount = 0;
+                    SetVerticesDirty();
+                }
+                return;
+            }
+
+            IReadOnlyList<AutoShepherdDispersionSample> history = analysis.DispersionHistory;
+            AutoShepherdDispersionSample latest = history[history.Count - 1];
+            Vector2 currentSize = rectTransform.rect.size;
+            float latestValue = GetValue(latest);
+            if (history.Count != _lastRenderedHistoryCount ||
+                !Mathf.Approximately(latest.elapsedSeconds, _lastRenderedSampleTime) ||
+                !Mathf.Approximately(latestValue, _lastRenderedSampleValue) ||
+                currentSize != _lastRenderedSize)
+            {
+                _lastRenderedHistoryCount = history.Count;
+                _lastRenderedSampleTime = latest.elapsedSeconds;
+                _lastRenderedSampleValue = latestValue;
+                _lastRenderedSize = currentSize;
+                SetVerticesDirty();
+            }
         }
 
         protected override void OnPopulateMesh(VertexHelper vertexHelper)
+        {
+            if (!AutoShepherdLoopDiagnostics.Enabled)
+            {
+                PopulateGraphMesh(vertexHelper);
+                return;
+            }
+
+            double startedAt = Time.realtimeSinceStartupAsDouble;
+            try
+            {
+                PopulateGraphMesh(vertexHelper);
+            }
+            finally
+            {
+                AutoShepherdLoopDiagnostics.Record(AutoShepherdLoopComponent.GraphMeshBuild, startedAt);
+            }
+        }
+
+        private void PopulateGraphMesh(VertexHelper vertexHelper)
         {
             vertexHelper.Clear();
             Rect rect = rectTransform.rect;
@@ -136,7 +211,12 @@ namespace AutoShepherd
             float endTime = Mathf.Max(startTime + 1f, latestTime);
             CalculateDisplayRange(history, out _displayMinimum, out _displayMaximum);
 
-            List<Vector2> points = new List<Vector2>(history.Count);
+            List<Vector2> points = _pointBuffer;
+            points.Clear();
+            if (points.Capacity < history.Count)
+            {
+                points.Capacity = history.Count;
+            }
             for (int i = 0; i < history.Count; i++)
             {
                 float x = Mathf.InverseLerp(startTime, endTime, history[i].elapsedSeconds);
@@ -290,7 +370,9 @@ namespace AutoShepherd
             IReadOnlyList<AutoShepherdDispersionSample> history = analysis.DispersionHistory;
             float current = GetValue(history[history.Count - 1]);
             CalculateDisplayRange(history, out float minimum, out float maximum);
-            if (Mathf.Approximately(current, _lastValue) && Mathf.Approximately(maximum, _lastMaximum) && history.Count == _lastHistoryCount)
+            float latestTime = history[history.Count - 1].elapsedSeconds;
+            if (Mathf.Approximately(current, _lastValue) && Mathf.Approximately(maximum, _lastMaximum) &&
+                history.Count == _lastHistoryCount && Mathf.Approximately(latestTime, _lastLabelTime))
             {
                 return;
             }
@@ -298,6 +380,7 @@ namespace AutoShepherd
             _lastValue = current;
             _lastMaximum = maximum;
             _lastHistoryCount = history.Count;
+            _lastLabelTime = latestTime;
             if (currentValueLabel != null)
             {
                 currentValueLabel.text = metric == AutoShepherdGraphMetric.Alignment
@@ -314,7 +397,6 @@ namespace AutoShepherd
 
             if (timeRangeLabel != null)
             {
-                float latestTime = history[history.Count - 1].elapsedSeconds;
                 float startTime = Mathf.Max(0f, latestTime - Mathf.Max(1f, analysis.HistorySeconds));
                 timeRangeLabel.text = $"t {startTime:0}s to {latestTime:0}s";
             }

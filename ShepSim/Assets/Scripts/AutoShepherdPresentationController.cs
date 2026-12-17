@@ -1,5 +1,7 @@
 using System;
+using TMPro;
 using UnityEngine;
+using UnityEngine.UI;
 
 namespace AutoShepherd
 {
@@ -125,6 +127,25 @@ namespace AutoShepherd
 
         private void Update()
         {
+            if (!AutoShepherdLoopDiagnostics.Enabled)
+            {
+                UpdateCore();
+                return;
+            }
+
+            double startedAt = Time.realtimeSinceStartupAsDouble;
+            try
+            {
+                UpdateCore();
+            }
+            finally
+            {
+                AutoShepherdLoopDiagnostics.Record(AutoShepherdLoopComponent.PresentationController, startedAt);
+            }
+        }
+
+        private void UpdateCore()
+        {
             RenderTelemetryWhenDue();
 
             if (!startAutomatically || _activeModeIndex < 0)
@@ -158,10 +179,107 @@ namespace AutoShepherd
                     continue;
                 }
 
+                PolishDashboardHierarchy(view.transform, view.name == "DualPerspective");
                 view.alpha = 0f;
                 view.interactable = false;
                 view.blocksRaycasts = false;
                 view.gameObject.SetActive(false);
+            }
+        }
+
+        private static void PolishDashboardHierarchy(Transform root, bool isDualPerspective)
+        {
+            bool isAnalyticalHeader = root.name == "AerialAnalysis" || root.name == "GroundAnalysis" || isDualPerspective;
+            TMP_Text[] texts = root.GetComponentsInChildren<TMP_Text>(true);
+            for (int i = 0; i < texts.Length; i++)
+            {
+                string text = texts[i].text.Trim();
+                if (string.Equals(text, "AUTONOMOUS RUN", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(text, "Autonomous livestock management", StringComparison.OrdinalIgnoreCase))
+                {
+                    texts[i].gameObject.SetActive(false);
+                }
+
+                if (isAnalyticalHeader && texts[i].gameObject.name == "ModeTitle")
+                {
+                    RectTransform titleRect = texts[i].rectTransform;
+                    titleRect.anchorMin = new Vector2(0.31f, 0.2f);
+                    titleRect.anchorMax = new Vector2(0.98f, 0.8f);
+                    titleRect.anchoredPosition = Vector2.zero;
+                    texts[i].alignment = TextAlignmentOptions.Center;
+                }
+            }
+
+            Image[] images = root.GetComponentsInChildren<Image>(true);
+            for (int i = 0; i < images.Length; i++)
+            {
+                if (images[i].gameObject.name != "Rule")
+                {
+                    continue;
+                }
+
+                RectTransform rect = images[i].rectTransform;
+                Transform ancestor = images[i].transform.parent;
+                bool inInformationColumn = false;
+                while (ancestor != null && ancestor != root)
+                {
+                    if (ancestor.name == "InformationColumn")
+                    {
+                        inInformationColumn = true;
+                        break;
+                    }
+                    ancestor = ancestor.parent;
+                }
+
+                if (inInformationColumn && rect.sizeDelta.x <= 4f && rect.sizeDelta.y >= 40f)
+                {
+                    images[i].gameObject.SetActive(false);
+                }
+                else if (isAnalyticalHeader && images[i].transform.parent != null && images[i].transform.parent.name == "SharedBranding")
+                {
+                    rect.anchoredPosition = new Vector2(rect.anchoredPosition.x, -2f);
+                }
+            }
+
+            Transform[] descendants = root.GetComponentsInChildren<Transform>(true);
+            for (int i = 0; i < descendants.Length; i++)
+            {
+                Transform current = descendants[i];
+                if (current.name == "SharedBranding" && current is RectTransform brandingRect)
+                {
+                    brandingRect.anchorMin = new Vector2(brandingRect.anchorMin.x, 0.92f);
+                    brandingRect.anchorMax = new Vector2(brandingRect.anchorMax.x, 0.99f);
+                }
+
+                if (!current.name.StartsWith("CameraPanel_", StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (isDualPerspective && current is RectTransform panelRect)
+                {
+                    panelRect.anchorMin = new Vector2(panelRect.anchorMin.x, 0.36f);
+                    panelRect.anchorMax = new Vector2(panelRect.anchorMax.x, 0.81f);
+                }
+
+                Transform[] panelChildren = current.GetComponentsInChildren<Transform>(true);
+                for (int childIndex = 0; childIndex < panelChildren.Length; childIndex++)
+                {
+                    if (panelChildren[childIndex].name == "AccentRule")
+                    {
+                        panelChildren[childIndex].gameObject.SetActive(false);
+                    }
+                    else if (panelChildren[childIndex].name == "FeedBackground" && panelChildren[childIndex] is RectTransform backgroundRect)
+                    {
+                        backgroundRect.anchorMax = new Vector2(backgroundRect.anchorMax.x, 1f);
+                    }
+                }
+            }
+
+            if (isDualPerspective)
+            {
+                AutoShepherdDualPerspectiveGraphDashboard graphDashboard = root.GetComponent<AutoShepherdDualPerspectiveGraphDashboard>();
+                graphDashboard?.SetVerticalBounds(0.05f, 0.25f);
             }
         }
 

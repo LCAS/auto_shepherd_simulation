@@ -1,3 +1,4 @@
+using AutoShepherd;
 using UnityEngine;
 
 namespace Controller
@@ -56,6 +57,25 @@ namespace Controller
         }
 
         private void Update()
+        {
+            if (!AutoShepherdLoopDiagnostics.Enabled)
+            {
+                UpdateCore();
+                return;
+            }
+
+            double startedAt = Time.realtimeSinceStartupAsDouble;
+            try
+            {
+                UpdateCore();
+            }
+            finally
+            {
+                AutoShepherdLoopDiagnostics.Record(AutoShepherdLoopComponent.DogController, startedAt);
+            }
+        }
+
+        private void UpdateCore()
         {
             if (m_Mover == null && !m_LoggedMissingMover)
             {

@@ -181,7 +181,13 @@ namespace AutoShepherdTests
             AutoShepherdDualPerspectiveGraphDashboard dashboard = dualPerspective.GetComponent<AutoShepherdDualPerspectiveGraphDashboard>();
             Assert.That(dashboard, Is.Not.Null);
             dashboard.BuildDashboard();
+            dashboard.SetVerticalBounds(0.05f, 0.25f);
             Assert.That(dashboard.Graphs.Count, Is.EqualTo(3));
+            RectTransform summaryRect = dualPerspective.transform.Find("Summary") as RectTransform;
+            Assert.That(summaryRect, Is.Not.Null);
+            Assert.That(summaryRect.anchorMin.y, Is.EqualTo(0.27f).Within(0.0001f));
+            Assert.That(summaryRect.anchorMax.y, Is.EqualTo(0.33f).Within(0.0001f));
+            Assert.That(summaryRect.anchorMin.y, Is.GreaterThanOrEqualTo(0.25f));
 
             AutoShepherdGraphMetric[] expectedMetrics =
             {
@@ -220,6 +226,37 @@ namespace AutoShepherdTests
             Assert.That(aerialDivider, Is.Not.Null);
             AssertGraphicsMatch(groundRule, aerialRule);
             AssertGraphicsMatch(groundDivider, aerialDivider);
+        }
+
+        [Test]
+        public void AnalyticalHeadersCenterTitlesAndMoveTheSharedDividerDown()
+        {
+            Scene scene = SceneManager.GetSceneByPath("Assets/Scenes/Field Simulation.unity");
+            if (!scene.isLoaded)
+            {
+                scene = EditorSceneManager.OpenScene("Assets/Scenes/Field Simulation.unity", OpenSceneMode.Single);
+            }
+
+            MethodInfo polish = typeof(AutoShepherdPresentationController)
+                .GetMethod("PolishDashboardHierarchy", BindingFlags.Static | BindingFlags.NonPublic);
+            string[] rootNames = { "AerialAnalysis", "GroundAnalysis", "DualPerspective" };
+            for (int i = 0; i < rootNames.Length; i++)
+            {
+                Transform root = FindSceneTransform(scene, rootNames[i]);
+                Assert.That(root, Is.Not.Null);
+                polish.Invoke(null, new object[] { root, rootNames[i] == "DualPerspective" });
+
+                RectTransform title = root.Find("SharedBranding/ModeTitle") as RectTransform;
+                Assert.That(title, Is.Not.Null);
+                Assert.That(title.anchorMin.x, Is.EqualTo(0.31f).Within(0.0001f));
+                Assert.That(title.anchorMax.x, Is.EqualTo(0.98f).Within(0.0001f));
+                Assert.That(title.anchorMin.y, Is.EqualTo(0.2f).Within(0.0001f));
+                Assert.That(title.anchorMax.y, Is.EqualTo(0.8f).Within(0.0001f));
+
+                RectTransform divider = root.Find("SharedBranding/Rule") as RectTransform;
+                Assert.That(divider, Is.Not.Null);
+                Assert.That(divider.anchoredPosition.y, Is.EqualTo(-2f).Within(0.0001f));
+            }
         }
 
         [Test]
@@ -446,14 +483,18 @@ namespace AutoShepherdTests
 
             try
             {
-                binding.SetOccupancy(0.6f);
+                binding.SetOccupancy(0.6f, 0.6f);
                 Image fill = row.transform.Find("TargetOccupancyTrack/Fill").GetComponent<Image>();
+                RectTransform threshold = row.transform.Find("TargetOccupancyTrack/Threshold") as RectTransform;
                 Assert.That(fill.type, Is.EqualTo(Image.Type.Filled));
                 Assert.That(fill.fillMethod, Is.EqualTo(Image.FillMethod.Horizontal));
                 Assert.That(fill.fillAmount, Is.EqualTo(0.6f).Within(0.0001f));
+                Assert.That(threshold.anchorMin.x, Is.EqualTo(0.6f).Within(0.0001f));
 
-                binding.SetOccupancy(0.8f);
-                Assert.That(fill.fillAmount, Is.EqualTo(0.8f).Within(0.0001f));
+                binding.SetOccupancy(0.4f, 0.8f);
+                Assert.That(fill.fillAmount, Is.EqualTo(0.4f).Within(0.0001f));
+                Assert.That(threshold.anchorMin.x, Is.EqualTo(0.8f).Within(0.0001f));
+                Assert.That(fill.color, Is.Not.EqualTo(new Color(0.34f, 0.76f, 0.49f, 1f)));
             }
             finally
             {
@@ -549,6 +590,33 @@ namespace AutoShepherdTests
         }
 
         [Test]
+        public void PlannerRebuildsWalkabilityGridWhenFenceFootprintChanges()
+        {
+            List<Vector3> boundary = Rectangle(0f, 0f, 20f, 20f);
+            List<List<Vector2>> fenceFootprints = new List<List<Vector2>>
+            {
+                new List<Vector2>
+                {
+                    new Vector2(9f, 0f), new Vector2(11f, 0f),
+                    new Vector2(11f, 20f), new Vector2(9f, 20f)
+                }
+            };
+            Vector3 start = new Vector3(3f, 0f, 10f);
+            Vector3 goal = new Vector3(17f, 0f, 10f);
+
+            Assert.That(AutoShepherdPathPlanner.TryPlan(
+                boundary, fenceFootprints, 1f, start, goal, null, 1f, 1f, 1f, 0f,
+                Vector3.zero, false, 12000, out _), Is.False);
+
+            fenceFootprints.Clear();
+
+            Assert.That(AutoShepherdPathPlanner.TryPlan(
+                boundary, fenceFootprints, 1f, start, goal, null, 1f, 1f, 1f, 0f,
+                Vector3.zero, false, 12000, out List<Vector3> path), Is.True);
+            Assert.That(AutoShepherdPathPlanner.ValidatePath(path, boundary, 1f, fenceFootprints, 1f), Is.True);
+        }
+
+        [Test]
         public void PlannerRelaxesFlockCostWhenAvoidanceDetourIsDisproportionate()
         {
             List<Vector3> boundary = Rectangle(0f, 0f, 30f, 20f);
@@ -569,6 +637,83 @@ namespace AutoShepherdTests
                 Vector3.zero, false, true, 12000, out List<Vector3> path, out int avoidanceLevel), Is.True);
             Assert.That(avoidanceLevel, Is.EqualTo(1));
             Assert.That(AutoShepherdPathPlanner.ValidatePath(path, boundary, 1f), Is.True);
+        }
+
+        [Test]
+        public void PlannerUsesDirectPathWhenSegmentIsClearAndHasNoFlockCost()
+        {
+            List<Vector3> boundary = Rectangle(0f, 0f, 20f, 20f);
+            Vector3 start = new Vector3(2f, 0f, 2f);
+            Vector3 goal = new Vector3(18f, 0f, 18f);
+
+            Assert.That(AutoShepherdPathPlanner.TryPlanWithFlockFallback(
+                boundary, null, 0f, start, goal, null, 1f, 0.5f, 2f, 12f, 2f, 1.65f,
+                Vector3.zero, false, true, 12000, out List<Vector3> path, out int avoidanceLevel), Is.True);
+            Assert.That(path, Is.EqualTo(new[] { start, goal }));
+            Assert.That(avoidanceLevel, Is.EqualTo(0));
+        }
+
+        [Test]
+        public void UnreadableMeshFenceFootprintFallsBackToColliderBounds()
+        {
+            GameObject fenceObject = new GameObject("UnreadableFenceCollider");
+            fenceObject.transform.position = new Vector3(3f, 0f, 5f);
+            Mesh mesh = new Mesh
+            {
+                vertices = new[]
+                {
+                    new Vector3(-2f, 0f, -0.5f), new Vector3(2f, 0f, -0.5f),
+                    new Vector3(2f, 0f, 0.5f), new Vector3(-2f, 0f, 0.5f)
+                },
+                triangles = new[] { 0, 2, 1, 0, 3, 2 }
+            };
+            mesh.RecalculateBounds();
+            MeshCollider collider = fenceObject.AddComponent<MeshCollider>();
+            collider.sharedMesh = mesh;
+            mesh.UploadMeshData(true);
+
+            try
+            {
+                Assert.That(mesh.isReadable, Is.False);
+                List<Vector2> footprint = new List<Vector2>();
+                Assert.That(AutoShepherdFenceGeometry.TryBuildWorldFootprint(collider, footprint), Is.True);
+                Assert.That(footprint.Count, Is.EqualTo(4));
+                Assert.That(footprint.Exists(point => Mathf.Abs(point.x - 3f) <= 2f && Mathf.Abs(point.y - 5f) <= 0.5f), Is.True);
+            }
+            finally
+            {
+                Object.DestroyImmediate(fenceObject);
+                Object.DestroyImmediate(mesh);
+            }
+        }
+
+        [Test]
+        public void VegetationFenceClearanceSupportsNonConvexMeshColliders()
+        {
+            GameObject generatorObject = new GameObject("VegetationClearanceGenerator");
+            AutoShepherdProceduralVegetation generator = generatorObject.AddComponent<AutoShepherdProceduralVegetation>();
+            GameObject fenceObject = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            Mesh mesh = fenceObject.GetComponent<MeshFilter>().sharedMesh;
+            Object.DestroyImmediate(fenceObject.GetComponent<BoxCollider>());
+            MeshCollider collider = fenceObject.AddComponent<MeshCollider>();
+            collider.convex = false;
+            collider.sharedMesh = mesh;
+            List<Collider> fenceColliders = (List<Collider>)typeof(AutoShepherdProceduralVegetation)
+                .GetField("_fenceColliders", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(generator);
+            fenceColliders.Add(collider);
+            MethodInfo isTooClose = typeof(AutoShepherdProceduralVegetation)
+                .GetMethod("IsTooCloseToFence", BindingFlags.Instance | BindingFlags.NonPublic);
+
+            try
+            {
+                Assert.That(collider.convex, Is.False);
+                Assert.That((bool)isTooClose.Invoke(generator, new object[] { new Vector2(10f, 0f), 1f }), Is.False);
+            }
+            finally
+            {
+                Object.DestroyImmediate(generatorObject);
+                Object.DestroyImmediate(fenceObject);
+            }
         }
 
         [Test]
@@ -981,6 +1126,253 @@ namespace AutoShepherdTests
             {
                 Object.DestroyImmediate(controlObject);
             }
+        }
+
+        [Test]
+        public void SmoothedNavigationPathIsDensifiedAndRemainsNavigable()
+        {
+            List<Vector3> boundary = new List<Vector3>
+            {
+                new Vector3(0f, 0f, 0f), new Vector3(20f, 0f, 0f),
+                new Vector3(20f, 0f, 20f), new Vector3(0f, 0f, 20f)
+            };
+            List<Vector3> route = new List<Vector3>
+            {
+                new Vector3(3f, 0f, 3f), new Vector3(10f, 0f, 10f), new Vector3(17f, 0f, 3f)
+            };
+
+            Assert.That(AutoShepherdPathPlanner.TrySmoothPath(
+                route, boundary, 1f, null, 0f, 2f, 4, out List<Vector3> smoothedPath, out string rejectionReason), Is.True);
+            Assert.That(rejectionReason, Is.Empty);
+            Assert.That(smoothedPath.Count, Is.GreaterThan(route.Count));
+            Assert.That(AutoShepherdPathPlanner.ValidatePath(smoothedPath, boundary, 1f), Is.True);
+
+            Assert.That(AutoShepherdPathPlanner.TrySmoothPath(
+                route, boundary, 1f, null, 0f, 0.001f, 4, out _, out rejectionReason), Is.False);
+            Assert.That(rejectionReason, Does.StartWith("deviation_limit_exceeded"));
+        }
+
+        [Test]
+        public void VegetationCandidatesAreDeterministicAndOutsideTheFieldClearance()
+        {
+            GameObject firstObject = new GameObject("FirstVegetationGenerator");
+            GameObject secondObject = new GameObject("SecondVegetationGenerator");
+            AutoShepherdProceduralVegetation firstGenerator = firstObject.AddComponent<AutoShepherdProceduralVegetation>();
+            AutoShepherdProceduralVegetation secondGenerator = secondObject.AddComponent<AutoShepherdProceduralVegetation>();
+            typeof(AutoShepherdProceduralVegetation).GetField("outerDistance", BindingFlags.Instance | BindingFlags.NonPublic)
+                .SetValue(firstGenerator, 15f);
+            typeof(AutoShepherdProceduralVegetation).GetField("outerDistance", BindingFlags.Instance | BindingFlags.NonPublic)
+                .SetValue(secondGenerator, 15f);
+            List<Vector3> boundary = Rectangle(0f, 0f, 10f, 10f);
+            List<Vector3> firstCandidates = new List<Vector3>();
+            List<Vector3> secondCandidates = new List<Vector3>();
+            MethodInfo buildCandidates = typeof(AutoShepherdProceduralVegetation)
+                .GetMethod("BuildCandidates", BindingFlags.Instance | BindingFlags.NonPublic);
+            object[] firstArguments = { boundary, firstCandidates, 100, 2f, 0.3f, 0.8f, 0.08f, 2f, 1f, null, 0f, 1234 };
+            object[] secondArguments = { boundary, secondCandidates, 100, 2f, 0.3f, 0.8f, 0.08f, 2f, 1f, null, 0f, 1234 };
+
+            try
+            {
+                buildCandidates.Invoke(firstGenerator, firstArguments);
+                buildCandidates.Invoke(secondGenerator, secondArguments);
+
+                Assert.That(firstCandidates.Count, Is.GreaterThan(0));
+                Assert.That(secondCandidates, Is.EqualTo(firstCandidates));
+                MethodInfo distanceToPolygon = typeof(AutoShepherdProceduralVegetation)
+                    .GetMethod("DistanceToPolygon", BindingFlags.Static | BindingFlags.NonPublic);
+                for (int i = 0; i < firstCandidates.Count; i++)
+                {
+                    Vector3 candidate = firstCandidates[i];
+                    float distance = (float)distanceToPolygon.Invoke(null, new object[] { new Vector2(candidate.x, candidate.z), boundary });
+                    Assert.That(distance, Is.GreaterThanOrEqualTo(2.99f));
+                    Assert.That(distance, Is.LessThanOrEqualTo(15f));
+                }
+            }
+            finally
+            {
+                Object.DestroyImmediate(firstObject);
+                Object.DestroyImmediate(secondObject);
+            }
+        }
+
+        [Test]
+        public void NavigationDiagnosticContextIncludesRequestedRouteAndRecoveryState()
+        {
+            GameObject controlObject = new GameObject("NavigationDiagnosticControl");
+            Control control = controlObject.AddComponent<Control>();
+            MethodInfo buildContext = typeof(Control)
+                .GetMethod("BuildNavigationDiagnosticContext", BindingFlags.Instance | BindingFlags.NonPublic);
+
+            try
+            {
+                string context = (string)buildContext.Invoke(control, new object[]
+                {
+                    new Vector3(1f, 0f, 2f),
+                    new Vector3(4f, 0f, 6f)
+                });
+
+                Assert.That(context, Does.Contain("requestedFrom="));
+                Assert.That(context, Does.Contain("requestedTarget="));
+                Assert.That(context, Does.Contain("waypointIndex="));
+                Assert.That(context, Does.Contain("fenceCollider="));
+                Assert.That(context, Does.Contain("recoveryActive=False"));
+            }
+            finally
+            {
+                Object.DestroyImmediate(controlObject);
+            }
+        }
+
+        [Test]
+        public void FailedNavigationPlansRespectTheConfiguredRetryInterval()
+        {
+            GameObject controlObject = new GameObject("NavigationPlanRetryControl");
+            Control control = controlObject.AddComponent<Control>();
+            FieldInfo lastPlanTime = typeof(Control).GetField("m_LastPathPlanTime", BindingFlags.Instance | BindingFlags.NonPublic);
+            MethodInfo canAttemptPlan = typeof(Control).GetMethod("CanAttemptNavigationPlan", BindingFlags.Instance | BindingFlags.NonPublic);
+
+            try
+            {
+                lastPlanTime.SetValue(control, Time.time);
+                Assert.That((bool)canAttemptPlan.Invoke(control, null), Is.False);
+
+                lastPlanTime.SetValue(control, float.NegativeInfinity);
+                Assert.That((bool)canAttemptPlan.Invoke(control, null), Is.True);
+            }
+            finally
+            {
+                Object.DestroyImmediate(controlObject);
+            }
+        }
+
+        [Test]
+        public void FinalRecoveryWatchdogIgnoresIdleDogButTracksDistantTarget()
+        {
+            GameObject controlObject = new GameObject("FinalRecoveryWatchdogControl");
+            Control control = controlObject.AddComponent<Control>();
+            GameObject dogObject = new GameObject("FinalRecoveryWatchdogDog");
+            DogController dog = dogObject.AddComponent<DogController>();
+            BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+            typeof(Control).GetField("dogController", flags).SetValue(control, dog);
+            typeof(Control).GetField("m_HasFieldBounds", flags).SetValue(control, true);
+            typeof(Control).GetField("m_HasFieldPolygon", flags).SetValue(control, true);
+            typeof(Control).GetField("m_FieldBounds", flags).SetValue(control, new Bounds(Vector3.zero, new Vector3(100f, 10f, 100f)));
+            typeof(Control).GetField("m_HasFinalRecoveryPositionSample", flags).SetValue(control, true);
+            typeof(Control).GetField("m_FinalRecoveryLastDogPosition", flags).SetValue(control, dog.transform.position);
+            typeof(Control).GetField("m_FinalRecoverySampleTimer", flags).SetValue(control, 0.5f);
+            typeof(Control).GetField("m_FinalRecoveryNoProgressTimer", flags).SetValue(control, 44f);
+            MethodInfo updateWatchdog = typeof(Control).GetMethod("UpdateFinalRecoveryWatchdog", flags);
+
+            try
+            {
+                updateWatchdog.Invoke(control, null);
+                Assert.That((float)typeof(Control).GetField("m_FinalRecoveryNoProgressTimer", flags).GetValue(control), Is.EqualTo(0f));
+
+                typeof(DogController).GetField("m_HasTarget", flags).SetValue(dog, true);
+                typeof(DogController).GetField("m_Target", flags).SetValue(dog, dog.transform.position + Vector3.forward * 5f);
+                typeof(Control).GetField("m_FinalRecoverySampleTimer", flags).SetValue(control, 0.5f);
+                typeof(Control).GetField("m_FinalRecoveryNoProgressTimer", flags).SetValue(control, 44f);
+
+                updateWatchdog.Invoke(control, null);
+                float noProgressDuration = (float)typeof(Control).GetField("m_FinalRecoveryNoProgressTimer", flags).GetValue(control);
+                Assert.That(noProgressDuration, Is.GreaterThanOrEqualTo(44.5f).And.LessThan(45f));
+            }
+            finally
+            {
+                Object.DestroyImmediate(dogObject);
+                Object.DestroyImmediate(controlObject);
+            }
+        }
+
+        [Test]
+        public void DeferredReplanContinuesOnClearValidatedDirectSegment()
+        {
+            GameObject controlObject = new GameObject("DeferredReplanControl");
+            Control control = controlObject.AddComponent<Control>();
+            List<Vector2> polygon = (List<Vector2>)typeof(Control)
+                .GetField("m_FieldPolygon", BindingFlags.Instance | BindingFlags.NonPublic)
+                .GetValue(control);
+            polygon.AddRange(Rectangle(0f, 0f, 20f, 20f).ConvertAll(point => new Vector2(point.x, point.z)));
+            typeof(Control).GetField("m_HasFieldPolygon", BindingFlags.Instance | BindingFlags.NonPublic)
+                .SetValue(control, true);
+            typeof(Control).GetField("m_LastPathPlanTime", BindingFlags.Instance | BindingFlags.NonPublic)
+                .SetValue(control, Time.time);
+
+            try
+            {
+                MethodInfo getWaypoint = typeof(Control).GetMethod("TryGetNavigationWaypoint", BindingFlags.Instance | BindingFlags.NonPublic);
+                object[] arguments =
+                {
+                    new Vector3(5f, 0f, 5f), new Vector3(6f, 0f, 5f), null,
+                    Vector3.zero, Vector3.zero
+                };
+
+                Assert.That((bool)getWaypoint.Invoke(control, arguments), Is.True);
+                Assert.That((Vector3)arguments[4], Is.EqualTo(new Vector3(6f, 0f, 5f)));
+            }
+            finally
+            {
+                Object.DestroyImmediate(controlObject);
+            }
+        }
+
+        [Test]
+        public void DeferredReplanDoesNotContinueAcrossBlockedFenceSegment()
+        {
+            GameObject controlObject = new GameObject("BlockedDeferredReplanControl");
+            Control control = controlObject.AddComponent<Control>();
+            List<Vector2> polygon = (List<Vector2>)typeof(Control)
+                .GetField("m_FieldPolygon", BindingFlags.Instance | BindingFlags.NonPublic)
+                .GetValue(control);
+            polygon.AddRange(Rectangle(0f, 0f, 20f, 20f).ConvertAll(point => new Vector2(point.x, point.z)));
+            typeof(Control).GetField("m_HasFieldPolygon", BindingFlags.Instance | BindingFlags.NonPublic)
+                .SetValue(control, true);
+            typeof(Control).GetField("m_LastPathPlanTime", BindingFlags.Instance | BindingFlags.NonPublic)
+                .SetValue(control, Time.time);
+            List<List<Vector2>> obstacles = (List<List<Vector2>>)typeof(Control)
+                .GetField("m_FenceObstacleFootprints", BindingFlags.Instance | BindingFlags.NonPublic)
+                .GetValue(control);
+            obstacles.Add(new List<Vector2>
+            {
+                new Vector2(6f, 4f), new Vector2(7f, 4f),
+                new Vector2(7f, 6f), new Vector2(6f, 6f)
+            });
+
+            try
+            {
+                MethodInfo getWaypoint = typeof(Control).GetMethod("TryGetNavigationWaypoint", BindingFlags.Instance | BindingFlags.NonPublic);
+                object[] arguments =
+                {
+                    new Vector3(5f, 0f, 5f), new Vector3(8f, 0f, 5f), null,
+                    Vector3.zero, Vector3.zero
+                };
+
+                Assert.That((bool)getWaypoint.Invoke(control, arguments), Is.False);
+            }
+            finally
+            {
+                Object.DestroyImmediate(controlObject);
+            }
+        }
+
+        [Test]
+        public void SmoothedNavigationPathRejectsCurvesOutsideFieldBoundary()
+        {
+            List<Vector3> boundary = new List<Vector3>
+            {
+                new Vector3(0f, 0f, -1f), new Vector3(11f, 0f, -1f),
+                new Vector3(11f, 0f, 1.05f), new Vector3(0f, 0f, 1.05f)
+            };
+            List<Vector3> route = new List<Vector3>
+            {
+                new Vector3(1f, 0f, 0f), new Vector3(2f, 0f, 1f),
+                new Vector3(3f, 0f, 1f), new Vector3(4f, 0f, 0f)
+            };
+
+            Assert.That(AutoShepherdPathPlanner.ValidatePath(route, boundary, 0f), Is.True);
+            Assert.That(AutoShepherdPathPlanner.TrySmoothPath(
+                route, boundary, 0f, null, 0f, 2f, 8, out List<Vector3> smoothedPath), Is.False);
+            Assert.That(smoothedPath, Is.Null);
         }
 
         [Test]
@@ -1513,6 +1905,7 @@ namespace AutoShepherdTests
                     _mover.Target,
                     _mover.IsRun,
                     (bool)_isMovingField.GetValue(_mover),
+                    Dog.HasTarget,
                     _navigation,
                     Vector2.zero,
                     false

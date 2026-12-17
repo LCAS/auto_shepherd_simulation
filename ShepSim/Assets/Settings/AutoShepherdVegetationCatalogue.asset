@@ -1,0 +1,18 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 3235f966dfb1d135a99bdeeaeac5360f, type: 3}
+  m_Name: AutoShepherdVegetationCatalogue
+  m_EditorClassIdentifier: 
+  treePrefabs:
+  - {fileID: 7126314467457918308, guid: febee8c2326847caa9a45eb467a9ddab, type: 3}
+  bushPrefabs:
+  - {fileID: 8273279551323952222, guid: d892d31e5a0a64a37b5683f16663ac61, type: 3}

@@ -12,7 +12,7 @@ namespace Controller
         [SerializeField] private Transform goal;
 
         [Header("Debug Visuals")]
-        [SerializeField] private bool enableDebugVisuals = true;
+        [SerializeField] private bool enableDebugVisuals;
         [SerializeField] private GameObject boundaryPrefab;
         [SerializeField] private GameObject candidatePositionPrefab;
         [SerializeField] private GameObject chosenPositionPrefab;
@@ -63,6 +63,11 @@ namespace Controller
         [SerializeField] private bool allowDirectFlockTraversalFallback = true;
         [SerializeField, Range(0.1f, 1f)] private float flockTraversalSpeedMultiplier = 0.75f;
         [SerializeField, Min(0f)] private float navigationLookaheadDistance = 2f;
+        [SerializeField, Range(2, 12)] private int pathSmoothingSamplesPerSegment = 4;
+        [SerializeField, Range(0f, 1f)] private float pathSmoothingMaximumDeviationCells = 0.5f;
+        [SerializeField] private Color plannedPathColor = new Color(0.7098f, 0.5451f, 0.2078f, 0.94f);
+        [SerializeField, Min(0.01f)] private float plannedPathWidth = 0.08f;
+        [SerializeField, Min(0f)] private float plannedPathSurfaceOffset = 0.05f;
         [SerializeField, Min(100)] private int maximumExpandedNavigationNodes = 12000;
         [SerializeField] private bool showPlannedPath = true;
         [SerializeField, Min(1f)] private float boundaryFollowLookaheadDistance = 5f;
@@ -71,6 +76,10 @@ namespace Controller
         [Header("Navigation Timing Diagnostics")]
         [SerializeField] private bool enableNavigationTimingDiagnostics;
         [SerializeField, Min(0.1f)] private float navigationTimingLogInterval = 1f;
+
+        [Header("Performance Diagnostics")]
+        [SerializeField] private bool enablePerformanceDiagnostics;
+        [SerializeField, Min(1f)] private float performanceDiagnosticsInterval = 5f;
 
         [Header("Fence Geometry Debug")]
         [SerializeField] private bool showYamlBoundaryGeometry;
@@ -85,6 +94,7 @@ namespace Controller
         [SerializeField] private float stoppedMoveDistanceThreshold = 0.03f;
         [SerializeField] private float stoppedTargetDistanceThreshold = 1.5f;
         [SerializeField] private float stoppedDurationBeforeLog = 1f;
+        [SerializeField, Min(1f)] private float noProgressDiagnosticInterval = 5f;
 
         [Header("Boundary-aware recovery")]
         [Min(0.1f)]
@@ -126,7 +136,55 @@ namespace Controller
             public string correctionReason;
         }
 
+        private struct PerformanceTiming
+        {
+            public double totalMilliseconds;
+            public double maximumMilliseconds;
+            public int sampleCount;
+
+            public void Add(double milliseconds)
+            {
+                totalMilliseconds += milliseconds;
+                maximumMilliseconds = System.Math.Max(maximumMilliseconds, milliseconds);
+                sampleCount++;
+            }
+
+            public string Summary => sampleCount == 0
+                ? "avg=0.0,max=0.0,n=0"
+                : $"avg={totalMilliseconds / sampleCount:F2},max={maximumMilliseconds:F2},n={sampleCount}";
+        }
+
         private float m_Timer;
+        private double m_NextPerformanceDiagnosticTime;
+        private PerformanceTiming m_PerformanceFrameTiming;
+        private PerformanceTiming m_PerformanceStepTiming;
+        private PerformanceTiming m_PerformanceGeometryTiming;
+        private PerformanceTiming m_PerformanceSheepGatherTiming;
+        private PerformanceTiming m_PerformanceClusterTiming;
+        private PerformanceTiming m_PerformanceTargetTiming;
+        private PerformanceTiming m_PerformanceRouteTiming;
+        private PerformanceTiming m_PerformanceVisualTiming;
+        private PerformanceTiming m_PerformancePlanningTiming;
+        private PerformanceTiming m_PerformanceSmoothingTiming;
+        private PerformanceTiming m_PerformanceRetreatTargetTiming;
+        private PerformanceTiming m_PerformanceArcTargetTiming;
+        private PerformanceTiming m_PerformanceTransitionSetupTiming;
+        private PerformanceTiming m_PerformanceTransitionPlanningTiming;
+        private PerformanceTiming m_PerformanceTransitionSmoothingTiming;
+        private PerformanceTiming m_PerformanceBoundarySearchTiming;
+        private int m_PerformanceTransitionStarts;
+        private int m_PerformanceTransitionReversals;
+        private int m_PerformanceRetreatSteps;
+        private int m_PerformanceArcSteps;
+        private int m_PerformancePlannerAttempts;
+        private int m_PerformancePlannerFailures;
+        private int m_PerformanceTransitionPlannerAttempts;
+        private int m_PerformanceTransitionPlannerFailures;
+        private int m_PerformanceSmoothingRejections;
+        private int m_PerformanceBoundarySearches;
+        private int m_PerformanceBoundarySearchFailures;
+        private int m_PerformanceBoundaryCandidateChecks;
+        private int m_PerformanceNoPathEvents;
         private Bounds m_FieldBounds;
         private bool m_HasFieldBounds;
         private readonly List<Vector2> m_FieldPolygon = new List<Vector2>();
@@ -150,8 +208,6 @@ namespace Controller
         private bool m_MovementStartPending;
         private bool m_HasFieldPolygon;
         private FenceManager m_FenceManager;
-        private int m_FenceGeometrySignature;
-        private float m_NextFenceGeometryRefreshTime;
         private bool m_FenceGeometryReady;
         private readonly List<Transform> m_BoundaryVisuals = new List<Transform>();
         private readonly List<Transform> m_CandidateVisuals = new List<Transform>();
@@ -168,6 +224,25 @@ namespace Controller
         private bool m_HasLastDogPosition;
         private float m_RobotStoppedTimer;
         private float m_LastDiagnosticTime;
+        private string m_LastRobotDiagnosticState = string.Empty;
+        private float m_NextNoProgressDiagnosticTime;
+        private float m_NextNoPathDiagnosticTime;
+        private float m_NextPathRejectedDiagnosticTime;
+        private float m_LastSuccessfulMovementTime;
+        private float m_LastMeasuredMovementSpeed;
+        private Vector3 m_LastRawShepherdTarget;
+        private Vector3 m_LastChosenSafeTarget;
+        private Vector3 m_LastMovementCommandTarget;
+        private bool m_LastMovementTargetAccepted;
+        private bool m_LastMovementCommandIssued;
+        private bool m_NavigationPlanningPending;
+        private bool m_LastPlannerAttemptSucceeded;
+        private string m_LastPlanningFailureReason = "not attempted";
+        private string m_LastNavigationPlanStatus = "not attempted";
+        private int m_LastBoundaryCandidateChecks;
+        private int m_LastRawWaypointCount;
+        private int m_LastSmoothedWaypointCount;
+        private bool m_LastSmoothingSucceeded;
         private float m_StuckSampleTimer;
         private float m_StuckTimer;
         private float m_RecoveryCooldownTimer;
@@ -219,6 +294,7 @@ namespace Controller
         private bool m_HasNavigationPath;
         private LineRenderer m_PlannedPathRenderer;
         private Material m_PlannedPathMaterial;
+        private float m_LastPathSmoothingDurationMs;
 
         public bool TryValidateMovementTarget(Vector3 start, Vector3 target, out string rejectionReason)
         {
@@ -297,18 +373,23 @@ namespace Controller
                 m_NextMovementRejectSampleTime = Time.time + 0.3f;
             }
 
-            m_HasNavigationPath = false;
-            m_NavigationPath.Clear();
-            m_LastPathPlanTime = float.NegativeInfinity;
-            RenderPlannedPath();
             if (enableDebugLogs && Time.time >= m_NextMovementRejectLogTime)
             {
-                Debug.LogWarning($"[Control][FenceNavigation] Movement rejected at {from}; attempted={attemptedTarget}; reason={m_LastMovementRejectReason}.", this);
+                string context = BuildNavigationDiagnosticContext(from, attemptedTarget);
+                Debug.LogWarning(
+                    $"[AutoShepherd][Navigation][MovementRejected] reason={m_LastMovementRejectReason}, {context}", this);
                 m_NextMovementRejectLogTime = Time.time + 1f;
             }
+
+            m_HasNavigationPath = false;
+            m_NavigationPath.Clear();
+            RenderPlannedPath();
             if (enableNavigationTimingDiagnostics && Time.realtimeSinceStartup >= m_NextNavigationTimingLogRealtime)
             {
-                Debug.LogWarning($"[NavigationTiming] movement_rejected plan_ms={m_LastPathPlanningDurationMs:F1}, flock_level={m_PathFlockAvoidanceLevel}, reason='{m_LastMovementRejectReason}'.", this);
+                Debug.LogWarning(
+                    $"[NavigationTiming] movement_rejected plan_ms={m_LastPathPlanningDurationMs:F1}, " +
+                    $"smoothing_ms={m_LastPathSmoothingDurationMs:F1}, flock_level={m_PathFlockAvoidanceLevel}, " +
+                    $"reason='{m_LastMovementRejectReason}'.", this);
                 m_NextNavigationTimingLogRealtime = Time.realtimeSinceStartup + Mathf.Max(0.1f, navigationTimingLogInterval);
             }
         }
@@ -322,10 +403,13 @@ namespace Controller
             m_NavigationAttemptRealtime = Time.realtimeSinceStartup;
             m_NavigationPathAcceptedRealtime = 0f;
             m_LastPathPlanningDurationMs = 0f;
+            m_LastPathSmoothingDurationMs = 0f;
         }
 
         public void RecordMovementCommandIssued(Vector3 target)
         {
+            m_LastMovementCommandIssued = true;
+            m_LastMovementCommandTarget = target;
             if (!enableNavigationTimingDiagnostics) return;
             m_MovementCommandRealtime = Time.realtimeSinceStartup;
             m_LastTimingCommandTarget = target;
@@ -349,6 +433,7 @@ namespace Controller
                 $"[NavigationTiming] attempt_at={m_NavigationAttemptRealtime:F3}, path_accept_at={m_NavigationPathAcceptedRealtime:F3}, " +
                 $"command_at={m_MovementCommandRealtime:F3}, motion_at={now:F3}, target={m_LastTimingCommandTarget}, " +
                 $"attempt_to_path_ms={attemptToAcceptMs:F1}, path_plan_ms={m_LastPathPlanningDurationMs:F1}, " +
+                $"path_smoothing_ms={m_LastPathSmoothingDurationMs:F1}, " +
                 $"path_to_command_ms={acceptToCommandMs:F1}, command_to_motion_ms={commandToMovementMs:F1}, " +
                 $"flock_level={m_PathFlockAvoidanceLevel}, reject='{m_LastMovementRejectReason}'.", this);
             m_NextNavigationTimingLogRealtime = now + Mathf.Max(0.1f, navigationTimingLogInterval);
@@ -429,8 +514,17 @@ namespace Controller
             return true;
         }
 
+        private void Awake()
+        {
+            enablePerformanceDiagnostics = true;
+            AutoShepherdLoopDiagnostics.Configure(true);
+        }
+
         private void Start()
         {
+            Debug.Log(
+                $"[AutoShepherd][Performance] diagnostics={(enablePerformanceDiagnostics ? "enabled" : "disabled")}, interval={Mathf.Max(1f, performanceDiagnosticsInterval):F1}s.",
+                this);
             RefreshFieldBounds();
 
             if (dogController == null)
@@ -532,6 +626,35 @@ namespace Controller
 
         private void Update()
         {
+            if (!enablePerformanceDiagnostics)
+            {
+                UpdateCore();
+                return;
+            }
+
+            double startedAt = Time.realtimeSinceStartupAsDouble;
+            try
+            {
+                UpdateCore();
+            }
+            finally
+            {
+                AutoShepherdLoopDiagnostics.Record(AutoShepherdLoopComponent.Control, startedAt);
+                EmitPerformanceDiagnosticsIfDue();
+            }
+        }
+
+        private void UpdateCore()
+        {
+            if (enablePerformanceDiagnostics)
+            {
+                m_PerformanceFrameTiming.Add(Time.unscaledDeltaTime * 1000.0);
+                if (m_NextPerformanceDiagnosticTime <= 0d)
+                {
+                    m_NextPerformanceDiagnosticTime = Time.realtimeSinceStartupAsDouble + Mathf.Max(1f, performanceDiagnosticsInterval);
+                }
+            }
+
             UpdateFinalRecoveryWatchdog();
             if (m_FinalRecoveryInProgress)
             {
@@ -587,6 +710,14 @@ namespace Controller
 
             float movedDistance = Vector3.Distance(Planar(dogPosition), Planar(m_FinalRecoveryLastDogPosition));
             m_FinalRecoveryLastDogPosition = dogPosition;
+            bool hasMeaningfulTarget = dogController.HasTarget &&
+                Vector3.Distance(Planar(dogPosition), Planar(dogController.CurrentTarget)) > Mathf.Max(0.5f, stoppedTargetDistanceThreshold);
+            if (!hasMeaningfulTarget)
+            {
+                m_FinalRecoveryNoProgressTimer = 0f;
+                return;
+            }
+
             if (movedDistance > Mathf.Max(0.01f, stoppedMoveDistanceThreshold))
             {
                 m_FinalRecoveryNoProgressTimer = 0f;
@@ -596,6 +727,9 @@ namespace Controller
             m_FinalRecoveryNoProgressTimer += sampleDelta;
             if (m_FinalRecoveryNoProgressTimer >= Mathf.Max(5f, finalRecoveryNoProgressDuration) && m_FinalRecoveryCooldownTimer <= 0f)
             {
+                LogNavigationRecovery(
+                    $"event=watchdog_started, position={dogPosition}, noProgressFor={m_FinalRecoveryNoProgressTimer:F1}s, " +
+                    BuildNavigationDiagnosticContext(dogPosition, dogController.HasTarget ? dogController.CurrentTarget : dogPosition));
                 StartCoroutine(ReinitializeSimulationEntities());
             }
         }
@@ -665,7 +799,7 @@ namespace Controller
             FinishFinalRecovery(populationRestored);
             if (populationRestored)
             {
-                LogRobotEvent($"Final recovery reinitialized the dog and {m_SheepManager.total_sheep} sheep; objective and presentation state were preserved.");
+                LogNavigationRecovery($"event=watchdog_completed, dogAndSheepRestored={m_SheepManager.total_sheep}, objectiveAndPresentationPreserved=true");
             }
             else
             {
@@ -688,10 +822,31 @@ namespace Controller
 
         private void StepControl()
         {
+            if (!enablePerformanceDiagnostics)
+            {
+                StepControlCore();
+                return;
+            }
+
+            double startedAt = Time.realtimeSinceStartupAsDouble;
+            try
+            {
+                StepControlCore();
+            }
+            finally
+            {
+                m_PerformanceStepTiming.Add((Time.realtimeSinceStartupAsDouble - startedAt) * 1000.0);
+            }
+        }
+
+        private void StepControlCore()
+        {
+            double visualStartedAt = enablePerformanceDiagnostics ? Time.realtimeSinceStartupAsDouble : 0d;
             if (enableDebugVisuals)
             {
                 ClearCandidateAndChosenVisuals();
             }
+            RecordPerformanceTiming(ref m_PerformanceVisualTiming, visualStartedAt);
 
             if (dogController == null)
             {
@@ -704,7 +859,10 @@ namespace Controller
                 return;
             }
 
-            if (!EnsurePhysicalFenceGeometryCurrent())
+            double geometryStartedAt = enablePerformanceDiagnostics ? Time.realtimeSinceStartupAsDouble : 0d;
+            bool geometryReady = EnsurePhysicalFenceGeometryCurrent();
+            RecordPerformanceTiming(ref m_PerformanceGeometryTiming, geometryStartedAt);
+            if (!geometryReady)
             {
                 dogController.ClearTarget();
                 m_HasNavigationPath = false;
@@ -713,7 +871,9 @@ namespace Controller
                 return;
             }
 
+            double sheepGatherStartedAt = enablePerformanceDiagnostics ? Time.realtimeSinceStartupAsDouble : 0d;
             List<Vector3> sheepPositions = GatherSheepPositions();
+            RecordPerformanceTiming(ref m_PerformanceSheepGatherTiming, sheepGatherStartedAt);
             if (sheepPositions.Count == 0)
             {
                 ClearBoundaryVisuals();
@@ -754,11 +914,15 @@ namespace Controller
             Vector3 dogPosition = dogController.transform.position;
             UpdateBoundaryFollowProgress(dogPosition);
             Vector3 goalPosition = GetGoalPosition();
+            double clusterStartedAt = enablePerformanceDiagnostics ? Time.realtimeSinceStartupAsDouble : 0d;
             List<List<Vector3>> clusters = BuildClusters(sheepPositions);
+            RecordPerformanceTiming(ref m_PerformanceClusterTiming, clusterStartedAt);
+            visualStartedAt = enablePerformanceDiagnostics ? Time.realtimeSinceStartupAsDouble : 0d;
             if (enableDebugVisuals)
             {
                 RenderBoundaryRings(clusters);
             }
+            RecordPerformanceTiming(ref m_PerformanceVisualTiming, visualStartedAt);
 
             List<Vector3> prioritizedCluster = SelectPriorityCluster(clusters, sheepPositions, goalPosition);
             Vector3 newClusterCentroid = ComputeCentroid(prioritizedCluster);
@@ -776,18 +940,41 @@ namespace Controller
 
             if (clusterSwitched)
             {
+                double transitionSetupStartedAt = enablePerformanceDiagnostics ? Time.realtimeSinceStartupAsDouble : 0d;
                 BeginClusterTransition(dogPosition, m_LastClusterCentroid, newClusterCentroid, goalPosition);
+                RecordPerformanceTiming(ref m_PerformanceTransitionSetupTiming, transitionSetupStartedAt);
             }
 
+            double targetStartedAt = enablePerformanceDiagnostics ? Time.realtimeSinceStartupAsDouble : 0d;
             if (m_TransitionPhase != TransitionPhase.Idle)
             {
+                TransitionPhase activePhase = m_TransitionPhase;
+                double transitionTargetStartedAt = enablePerformanceDiagnostics ? Time.realtimeSinceStartupAsDouble : 0d;
                 target = TickTransition(dogPosition, newClusterCentroid, goalPosition, out centroid, out flockRadius, out desiredDogDistance, out candidatePositions);
+                if (enablePerformanceDiagnostics)
+                {
+                    PerformanceTiming transitionTiming = activePhase == TransitionPhase.Retreating
+                        ? m_PerformanceRetreatTargetTiming
+                        : m_PerformanceArcTargetTiming;
+                    transitionTiming.Add((Time.realtimeSinceStartupAsDouble - transitionTargetStartedAt) * 1000.0);
+                    if (activePhase == TransitionPhase.Retreating)
+                    {
+                        m_PerformanceRetreatTargetTiming = transitionTiming;
+                        m_PerformanceRetreatSteps++;
+                    }
+                    else
+                    {
+                        m_PerformanceArcTargetTiming = transitionTiming;
+                        m_PerformanceArcSteps++;
+                    }
+                }
             }
             else
             {
                 m_LastClusterCentroid = newClusterCentroid;
                 target = FindBestDogPosition(prioritizedCluster, dogPosition, goalPosition, out centroid, out flockRadius, out desiredDogDistance, out candidatePositions);
             }
+            RecordPerformanceTiming(ref m_PerformanceTargetTiming, targetStartedAt);
 
             if (m_RecoveryTargetActive)
             {
@@ -804,7 +991,9 @@ namespace Controller
 
             if (enableDebugVisuals && showOriginalDesiredTargetMarker)
             {
+                visualStartedAt = enablePerformanceDiagnostics ? Time.realtimeSinceStartupAsDouble : 0d;
                 RenderOriginalDesiredTargetVisual(target);
+                RecordPerformanceTiming(ref m_PerformanceVisualTiming, visualStartedAt);
             }
             RecordNavigationTargetGenerated(target);
 
@@ -812,13 +1001,17 @@ namespace Controller
             Vector3 safeTarget = MakeReachableDogTarget(dogPosition, target, out safetyInfo);
             if (!safetyInfo.clampedInsideErodedPolygon || !IsInsideErodedFencePolygon(safeTarget))
             {
+                m_LastRawShepherdTarget = target;
+                m_LastChosenSafeTarget = safeTarget;
                 dogController.ClearTarget();
                 m_HasNavigationPath = false;
                 m_NavigationPath.Clear();
                 RenderPlannedPath();
-                LogRobotEvent($"Navigation paused: no validated target for raw candidate {target}.");
+                LogNoPathDiagnostic(dogPosition, target, "no validated shepherding target");
                 return;
             }
+            m_LastRawShepherdTarget = target;
+            m_LastChosenSafeTarget = safeTarget;
 
             List<List<Vector3>> routeClusters = m_RecoveryTargetActive ? null : clusters;
             bool routeExecutable = TryGetNavigationWaypoint(dogPosition, safeTarget, routeClusters, newClusterCentroid, out Vector3 navigationWaypoint);
@@ -835,7 +1028,9 @@ namespace Controller
                     !TryGetNavigationWaypoint(dogPosition, boundaryFollowTarget, routeClusters, newClusterCentroid, out navigationWaypoint))
                 {
                     dogController.ClearTarget();
-                    LogRobotEvent($"Navigation paused: no validated route from {dogPosition} to goal {safeTarget}; boundaryActive={m_BoundaryFollowActive}, progress={m_BoundaryFollowProgressMetres:F1}m, rejects={m_BoundaryFallbackAttempts}, reason={m_LastMovementRejectReason}.");
+                    LogNoPathDiagnostic(dogPosition, safeTarget,
+                        $"no executable direct or boundary-follow route; boundaryActive={m_BoundaryFollowActive}, " +
+                        $"boundaryProgress={m_BoundaryFollowProgressMetres:F1}m, rejects={m_BoundaryFallbackAttempts}");
                     return;
                 }
 
@@ -858,15 +1053,26 @@ namespace Controller
 
             if (enableDebugVisuals)
             {
+                visualStartedAt = enablePerformanceDiagnostics ? Time.realtimeSinceStartupAsDouble : 0d;
                 RenderCandidateVisuals(candidatePositions);
+                RecordPerformanceTiming(ref m_PerformanceVisualTiming, visualStartedAt);
             }
 
-            if (dogController.SetNavigationTarget(navigationWaypoint, m_NavigationWaypointIsFinal))
+            bool commandTargetChanged = !dogController.HasTarget ||
+                (Planar(dogController.CurrentTarget) - Planar(navigationWaypoint)).sqrMagnitude > 0.04f;
+            if (commandTargetChanged)
             {
+                m_LastMovementCommandIssued = false;
+            }
+            m_LastMovementTargetAccepted = dogController.SetNavigationTarget(navigationWaypoint, m_NavigationWaypointIsFinal);
+            if (m_LastMovementTargetAccepted)
+            {
+                m_LastMovementCommandTarget = navigationWaypoint;
                 m_NavigationPathAcceptedRealtime = Time.realtimeSinceStartup;
             }
             if (enableDebugVisuals)
             {
+                visualStartedAt = enablePerformanceDiagnostics ? Time.realtimeSinceStartupAsDouble : 0d;
                 if (dogController.HasTarget)
                 {
                     RenderChosenVisual(dogController.CurrentTarget);
@@ -875,6 +1081,7 @@ namespace Controller
                 {
                     m_ChosenVisual.gameObject.SetActive(false);
                 }
+                RecordPerformanceTiming(ref m_PerformanceVisualTiming, visualStartedAt);
             }
 
             if (enableDebugLogs && Time.time >= m_NextDebugLogTime)
@@ -918,9 +1125,29 @@ namespace Controller
 
         private bool TryGetNavigationWaypoint(Vector3 dogPosition, Vector3 validatedGoal, List<List<Vector3>> clusters, Vector3 intendedClusterCenter, out Vector3 waypoint)
         {
+            if (!enablePerformanceDiagnostics)
+            {
+                return TryGetNavigationWaypointCore(dogPosition, validatedGoal, clusters, intendedClusterCenter, out waypoint);
+            }
+
+            double startedAt = Time.realtimeSinceStartupAsDouble;
+            try
+            {
+                return TryGetNavigationWaypointCore(dogPosition, validatedGoal, clusters, intendedClusterCenter, out waypoint);
+            }
+            finally
+            {
+                m_PerformanceRouteTiming.Add((Time.realtimeSinceStartupAsDouble - startedAt) * 1000.0);
+            }
+        }
+
+        private bool TryGetNavigationWaypointCore(Vector3 dogPosition, Vector3 validatedGoal, List<List<Vector3>> clusters, Vector3 intendedClusterCenter, out Vector3 waypoint)
+        {
+            m_LastNavigationPlanStatus = "not_evaluated";
             waypoint = dogPosition;
             if (!m_HasFieldPolygon || !IsInsideErodedYamlPolygon(dogPosition) || !IsInsideErodedFencePolygon(validatedGoal))
             {
+                m_LastNavigationPlanStatus = "precheck_blocked";
                 m_HasNavigationPath = false;
                 m_NavigationPath.Clear();
                 RenderPlannedPath();
@@ -931,9 +1158,11 @@ namespace Controller
             {
                 if (TryGetFenceEscapeWaypoint(dogPosition, out waypoint))
                 {
+                    m_LastNavigationPlanStatus = "fence_escape_target";
                     return true;
                 }
 
+                m_LastNavigationPlanStatus = "dog_inside_expanded_fence_no_escape";
                 m_HasNavigationPath = false;
                 m_NavigationPath.Clear();
                 RenderPlannedPath();
@@ -946,6 +1175,7 @@ namespace Controller
             {
                 m_HasNavigationPath = false;
                 m_NavigationPath.Clear();
+                m_LastNavigationPlanStatus = "cached_path_invalidated";
                 m_LastPathPlanTime = float.NegativeInfinity;
                 dogController?.SetFlockTraversalMode(false);
                 RenderPlannedPath();
@@ -958,8 +1188,26 @@ namespace Controller
             bool reachedEnd = m_HasNavigationPath && m_NavigationWaypointIndex >= m_NavigationPath.Count;
             bool needsPlan = !m_HasNavigationPath || goalChanged || pathExpired || reachedEnd;
 
-            if (needsPlan && (!m_HasNavigationPath || Time.time - m_LastPathPlanTime >= Mathf.Max(0.1f, minimumReplanInterval)))
+            if (!needsPlan)
             {
+                m_LastNavigationPlanStatus = "cached_path_reused";
+            }
+            else if (!CanAttemptNavigationPlan())
+            {
+                m_LastNavigationPlanStatus =
+                    $"replan_deferred_for_{Mathf.Max(0f, minimumReplanInterval - (Time.time - m_LastPathPlanTime)):F2}s";
+                if (IsCachedRouteSegmentNavigable(dogPosition, validatedGoal))
+                {
+                    waypoint = validatedGoal;
+                    waypoint.y = dogPosition.y;
+                    m_NavigationWaypointIsFinal = true;
+                    m_LastNavigationPlanStatus = "replan_deferred_direct_continuation";
+                    return true;
+                }
+            }
+            else
+            {
+                m_LastNavigationPlanStatus = "planner_attempted";
                 m_WorldBoundary.Clear();
                 for (int i = 0; i < m_FieldPolygon.Count; i++)
                 {
@@ -968,6 +1216,7 @@ namespace Controller
 
                 float planStartedAt = Time.realtimeSinceStartup;
                 float normalTraversalCost = allowApproach ? shepherdingClusterCost : repositioningClusterCost;
+                m_NavigationPlanningPending = true;
                 bool planned = AutoShepherdPathPlanner.TryPlanWithFlockFallback(
                     m_WorldBoundary,
                     m_FenceObstacleFootprints,
@@ -987,13 +1236,91 @@ namespace Controller
                     maximumExpandedNavigationNodes,
                     out List<Vector3> plannedPath,
                     out int avoidanceLevel);
+                m_NavigationPlanningPending = false;
                 bool routeExecutable = planned && plannedPath != null && plannedPath.Count > 0;
+                m_LastPlannerAttemptSucceeded = routeExecutable;
+                m_LastPlanningFailureReason = routeExecutable
+                    ? string.Empty
+                    : planned ? "planner returned an empty path" : "weighted planner and fallback returned no route";
+                m_LastRawWaypointCount = plannedPath != null ? plannedPath.Count : 0;
+                m_LastSmoothedWaypointCount = 0;
+                m_LastSmoothingSucceeded = false;
                 m_LastPathPlanningDurationMs = (Time.realtimeSinceStartup - planStartedAt) * 1000f;
+                if (enablePerformanceDiagnostics)
+                {
+                    m_PerformancePlanningTiming.Add(m_LastPathPlanningDurationMs);
+                    m_PerformancePlannerAttempts++;
+                    if (!routeExecutable)
+                    {
+                        m_PerformancePlannerFailures++;
+                    }
+                    if (m_TransitionPhase != TransitionPhase.Idle)
+                    {
+                        m_PerformanceTransitionPlanningTiming.Add(m_LastPathPlanningDurationMs);
+                        m_PerformanceTransitionPlannerAttempts++;
+                        if (!routeExecutable)
+                        {
+                            m_PerformanceTransitionPlannerFailures++;
+                        }
+                    }
+                }
                 m_LastPathPlanTime = Time.time;
+                m_LastNavigationPlanStatus = routeExecutable ? "planner_succeeded" : "planner_failed";
+                if (!routeExecutable)
+                {
+                    LogNoPathDiagnostic(dogPosition, validatedGoal, m_LastPlanningFailureReason);
+                }
                 if (routeExecutable)
                 {
                     m_NavigationPath.Clear();
-                    m_NavigationPath.AddRange(plannedPath);
+                    bool smoothingRequired = plannedPath.Count >= 3;
+                    bool smoothingSucceeded = !smoothingRequired;
+                    List<Vector3> smoothedPath = null;
+                    string smoothingRejectionReason = string.Empty;
+                    if (smoothingRequired)
+                    {
+                        float smoothingStartedAt = Time.realtimeSinceStartup;
+                        smoothingSucceeded = AutoShepherdPathPlanner.TrySmoothPath(
+                            plannedPath,
+                            m_WorldBoundary,
+                            EffectiveBoundaryPadding,
+                            m_FenceObstacleFootprints,
+                            EffectiveBoundaryPadding,
+                            Mathf.Max(0.1f, navigationCellSize * pathSmoothingMaximumDeviationCells),
+                            pathSmoothingSamplesPerSegment,
+                            out smoothedPath,
+                            out smoothingRejectionReason);
+                        m_LastPathSmoothingDurationMs = (Time.realtimeSinceStartup - smoothingStartedAt) * 1000f;
+                        if (enablePerformanceDiagnostics)
+                        {
+                            m_PerformanceSmoothingTiming.Add(m_LastPathSmoothingDurationMs);
+                            if (m_TransitionPhase != TransitionPhase.Idle)
+                            {
+                                m_PerformanceTransitionSmoothingTiming.Add(m_LastPathSmoothingDurationMs);
+                            }
+                        }
+                    }
+                    m_LastSmoothingSucceeded = smoothingSucceeded;
+                    m_LastSmoothedWaypointCount = smoothingRequired && smoothingSucceeded ? smoothedPath.Count : plannedPath.Count;
+                    if (smoothingRequired && smoothingSucceeded)
+                    {
+                        m_NavigationPath.AddRange(smoothedPath);
+                    }
+                    else
+                    {
+                        m_NavigationPath.AddRange(plannedPath);
+                        if (smoothingRequired && enablePerformanceDiagnostics)
+                        {
+                            m_PerformanceSmoothingRejections++;
+                        }
+                        if (smoothingRequired && enableDebugLogs && Time.time >= m_NextPathRejectedDiagnosticTime)
+                        {
+                            Debug.LogWarning(
+                                $"[AutoShepherd][Navigation][PathRejected] reason={smoothingRejectionReason}; retaining valid raw route " +
+                                $"(rawWaypoints={m_LastRawWaypointCount}, fallbackWaypoints={m_LastSmoothedWaypointCount}).", this);
+                            m_NextPathRejectedDiagnosticTime = Time.time + Mathf.Max(1f, debugLogInterval);
+                        }
+                    }
                     m_NavigationWaypointIndex = Mathf.Min(1, m_NavigationPath.Count - 1);
                     m_LastPathGoal = validatedGoal;
                     m_PathCreatedTime = Time.time;
@@ -1064,6 +1391,11 @@ namespace Controller
             escapeWaypoint.y = dogPosition.y;
             return Vector3.Distance(Planar(dogPosition), Planar(escapeWaypoint)) > 0.1f &&
                 TryValidateMovementTarget(dogPosition, escapeWaypoint, out _);
+        }
+
+        private bool CanAttemptNavigationPlan()
+        {
+            return Time.time - m_LastPathPlanTime >= Mathf.Max(0.1f, minimumReplanInterval);
         }
 
         private bool IsCachedRouteSegmentNavigable(Vector3 start, Vector3 end)
@@ -1304,11 +1636,17 @@ namespace Controller
             {
                 m_LastProgressPosition = position;
                 m_HasProgressSample = true;
+                m_LastSuccessfulMovementTime = Time.time;
                 return;
             }
 
             float movedDistance = Vector3.Distance(Planar(position), Planar(m_LastProgressPosition));
             m_LastProgressPosition = position;
+            m_LastMeasuredMovementSpeed = movedDistance / Mathf.Max(0.0001f, sampleDelta);
+            if (movedDistance > Mathf.Max(0.01f, stoppedMoveDistanceThreshold))
+            {
+                m_LastSuccessfulMovementTime = Time.time;
+            }
             bool stillHasMeaningfulTarget = dogController.HasTarget &&
                 Vector3.Distance(Planar(position), Planar(dogController.CurrentTarget)) > Mathf.Max(0.5f, stoppedTargetDistanceThreshold);
 
@@ -1327,7 +1665,9 @@ namespace Controller
                     if (!IsInsideErodedFencePolygon(validatedRecoveryTarget))
                     {
                         dogController.ClearTarget();
-                        LogRobotEvent("Stuck recovery rejected because no padded-interior target was available.");
+                        LogNavigationRecovery(
+                            $"event=stuck_recovery_rejected, reason=no padded-interior target, " +
+                            BuildNavigationDiagnosticContext(position, recoveryTarget));
                         return;
                     }
 
@@ -1339,7 +1679,16 @@ namespace Controller
                     m_LastPathPlanTime = float.NegativeInfinity;
                     m_RecoveryCooldownTimer = Mathf.Max(0.5f, recoveryCooldown);
                     m_StuckTimer = 0f;
-                    LogRobotEvent($"Stuck recovery target selected at {recoveryTarget}.");
+                    LogNavigationRecovery(
+                        $"event=stuck_recovery_selected, requestedTarget={recoveryTarget}, " +
+                        BuildNavigationDiagnosticContext(position, recoveryTarget));
+                }
+                else
+                {
+                    LogNavigationRecovery(
+                        $"event=stuck_recovery_no_target, position={position}, stuckFor={m_StuckTimer:F1}s, " +
+                        BuildNavigationDiagnosticContext(position, dogController.CurrentTarget));
+                    m_RecoveryCooldownTimer = Mathf.Max(0.5f, recoveryCooldown);
                 }
             }
         }
@@ -1399,6 +1748,10 @@ namespace Controller
 
         private void BeginClusterTransition(Vector3 dogPos, Vector3 oldCentroid, Vector3 newCentroid, Vector3 goalPosition)
         {
+            Vector3 previousTarget = dogController != null && dogController.HasTarget
+                ? dogController.CurrentTarget
+                : dogPos;
+            Vector3 previousDirection = Planar(previousTarget - dogPos).normalized;
             m_ArcWaypoints.Clear();
 
             // Retreat point: behind the old cluster away from the new cluster
@@ -1411,6 +1764,18 @@ namespace Controller
             retreatPoint.y = 0f;
             m_TransitionTarget = retreatPoint;
             m_TransitionPhase = TransitionPhase.Retreating;
+            Vector3 retreatDirection = Planar(retreatPoint - dogPos).normalized;
+            float directionDot = previousDirection.sqrMagnitude > 0.0001f && retreatDirection.sqrMagnitude > 0.0001f
+                ? Vector3.Dot(previousDirection, retreatDirection)
+                : 0f;
+            if (enablePerformanceDiagnostics)
+            {
+                m_PerformanceTransitionStarts++;
+                if (directionDot < -0.5f)
+                {
+                    m_PerformanceTransitionReversals++;
+                }
+            }
 
             // Build arc waypoints from retreat point around to behind the new cluster
             Vector3 toNewFromDog = (newCentroid - retreatPoint);
@@ -1442,7 +1807,11 @@ namespace Controller
                 waypointOrigin = arcPoint;
             }
 
-            LogRobotEvent($"Cluster switch transition started. phase={m_TransitionPhase}, target={m_TransitionTarget}");
+            LogRobotEvent(
+                $"Cluster switch transition started. phase={m_TransitionPhase}, oldCentroid={oldCentroid}, newCentroid={newCentroid}, " +
+                $"previousTarget={previousTarget}, target={m_TransitionTarget}, " +
+                $"targetDistance={Vector3.Distance(Planar(dogPos), Planar(m_TransitionTarget)):F2}m, directionDot={directionDot:F2}, " +
+                $"arcWaypoints={m_ArcWaypoints.Count}");
         }
 
         private Vector3 TickTransition(Vector3 dogPos, Vector3 newCentroid, Vector3 goalPosition, out Vector3 centroid, out float flockRadius, out float desiredDogDistance, out List<Vector3> candidatePositions)
@@ -1496,27 +1865,21 @@ namespace Controller
                 return;
             }
 
-            Vector3 dogPlanar = dogPosition;
-            Vector3 targetPlanar = safeTarget;
-            dogPlanar.y = 0f;
-            targetPlanar.y = 0f;
-
-            float targetDistance = Vector3.Distance(dogPlanar, targetPlanar);
+            bool hasMovementTarget = dogController != null && dogController.HasTarget;
+            Vector3 movementTarget = hasMovementTarget ? dogController.CurrentTarget : safeTarget;
+            float targetDistance = Vector3.Distance(Planar(dogPosition), Planar(movementTarget));
             float movedDistance = 0f;
             float elapsed = m_LastDiagnosticTime > 0f ? Mathf.Max(0.0001f, Time.time - m_LastDiagnosticTime) : 0f;
 
             if (m_HasLastDogPosition)
             {
-                Vector3 lastPlanar = m_LastDogPosition;
-                lastPlanar.y = 0f;
-                movedDistance = Vector3.Distance(lastPlanar, dogPlanar);
+                movedDistance = Vector3.Distance(Planar(m_LastDogPosition), Planar(dogPosition));
             }
 
-            bool targetChanged = Vector3.Distance(rawTarget, safeTarget) > 0.05f;
             bool nearTarget = targetDistance <= Mathf.Max(0.1f, stoppedTargetDistanceThreshold);
             bool barelyMoved = m_HasLastDogPosition && movedDistance <= Mathf.Max(0.001f, stoppedMoveDistanceThreshold);
 
-            if (!nearTarget && barelyMoved)
+            if (hasMovementTarget && !nearTarget && barelyMoved)
             {
                 m_RobotStoppedTimer += elapsed > 0f ? elapsed : Mathf.Max(0.1f, debugLogInterval);
             }
@@ -1525,18 +1888,21 @@ namespace Controller
                 m_RobotStoppedTimer = 0f;
             }
 
-            bool likelyStopped = m_RobotStoppedTimer >= Mathf.Max(0.1f, stoppedDurationBeforeLog);
-            string state = likelyStopped ? "STOPPED_SUSPECTED" : nearTarget ? "NEAR_TARGET" : "COMMANDING";
+            bool likelyStopped = hasMovementTarget && m_RobotStoppedTimer >= Mathf.Max(0.1f, stoppedDurationBeforeLog);
+            string state = !hasMovementTarget ? "NO_ACTIVE_COMMAND" : likelyStopped ? "STOPPED_SUSPECTED" : nearTarget ? "NEAR_WAYPOINT" : "MOVING";
+            bool stateChanged = !string.Equals(state, m_LastRobotDiagnosticState, System.StringComparison.Ordinal);
+            bool persistentNoProgressDue = likelyStopped && Time.time >= m_NextNoProgressDiagnosticTime;
             string boundsState = safetyInfo.hadFieldBounds ? "bounds=ok" : "bounds=unavailable";
             string polygonState = !safetyInfo.hadFencePolygon
                 ? "polygon=unavailable"
                 : $"vertices={m_FieldPolygon.Count}, padding={EffectiveBoundaryPadding:F2}m, polygonRaw={(safetyInfo.rawInsideErodedPolygon ? "ok" : "reject")}, polygonSafe={(safetyInfo.clampedInsideErodedPolygon ? "ok" : "reject")}, edgeDist={safetyInfo.distanceToFenceEdge:F2}m, waypoints={m_NavigationPath.Count}";
+            bool targetChanged = Vector3.Distance(rawTarget, safeTarget) > 0.05f;
             string correction = targetChanged || safetyInfo.fenceBlockedPath || safetyInfo.adjustedForPolygon
                 ? $"correction={safetyInfo.correctionReason}, raw={rawTarget}, safe={safeTarget}"
                 : "correction=none";
             string movementRejectReason = "no active movement target";
             bool movementSegmentValidated = false;
-            if (dogController != null && dogController.HasTarget)
+            if (hasMovementTarget)
             {
                 movementSegmentValidated = TryValidateMovementTarget(dogPosition, dogController.CurrentTarget, out movementRejectReason);
             }
@@ -1544,7 +1910,34 @@ namespace Controller
                 ? $"boundary=active, side={GetBoundarySideLabel(dogPosition)}, cluster={m_BoundaryFollowGoal}, edge={m_BoundaryFollowEdgeIndex}, obstacleHit={m_BoundaryObstructingPoint}, obstacleSegment={m_BoundaryObstructingSegmentStart}->{m_BoundaryObstructingSegmentEnd}, waypoint={(dogController != null && dogController.HasTarget ? dogController.CurrentTarget : m_BoundaryFollowWaypoint)}, fenceDistance={GetDistanceToFencePolygonEdge(dogPosition):F2}m, advanced={m_BoundaryFollowProgressMetres:F2}m, routeRemaining={Mathf.Max(0, m_NavigationPath.Count - m_NavigationWaypointIndex)}, segmentValidated={movementSegmentValidated}, rejected={(movementSegmentValidated ? "none" : movementRejectReason)}"
                 : $"boundary=inactive, movementTarget={(dogController != null && dogController.HasTarget ? dogController.CurrentTarget.ToString() : "none")}, segmentValidated={movementSegmentValidated}";
 
-            Debug.Log($"[Control][FenceNavigation] state={state}, phase={m_TransitionPhase}, desired={rawTarget}, targetedCluster={(m_BoundaryFollowActive ? m_BoundaryFollowGoal : m_LastClusterCentroid)}, targetDistance={targetDistance:F2}m, movedSinceLastLog={movedDistance:F3}m, stoppedFor={m_RobotStoppedTimer:F2}s, {boundsState}, {polygonState}, pathFenceHit={safetyInfo.fenceBlockedPath}, {boundaryState}, {correction}, lastReject={m_LastMovementRejectReason}", this);
+            if (stateChanged || persistentNoProgressDue)
+            {
+                string prefix = likelyStopped
+                    ? "[AutoShepherd][Navigation][NoProgress]"
+                    : "[AutoShepherd][Navigation][State]";
+                Debug.Log(
+                    $"{prefix} state={state}, position={dogPosition}, heading={dogController.transform.forward}, " +
+                    $"measuredSpeed={m_LastMeasuredMovementSpeed:F3}m/s, statePhase={m_TransitionPhase}, " +
+                    $"originalDesired={rawTarget}, safeTarget={safeTarget}, markerPosition=" +
+                    $"{(m_OriginalDesiredTargetVisual != null ? m_OriginalDesiredTargetVisual.position.ToString() : "none")}, " +
+                    $"targetDistance={targetDistance:F2}m, lastMovementAge={Mathf.Max(0f, Time.time - m_LastSuccessfulMovementTime):F2}s, " +
+                    $"{boundsState}, {polygonState}, pathFenceHit={safetyInfo.fenceBlockedPath}, {boundaryState}, " +
+                    $"plannerPending={m_NavigationPlanningPending}(synchronous), plannerSucceeded={m_LastPlannerAttemptSucceeded}, " +
+                    $"planFailure='{m_LastPlanningFailureReason}', rawWaypoints={m_LastRawWaypointCount}, " +
+                    $"smoothedWaypoints={m_LastSmoothedWaypointCount}, smoothingSucceeded={m_LastSmoothingSucceeded}, " +
+                    $"activeWaypoint={GetActiveWaypoint()}, waypointDistance={GetActiveWaypointDistance(dogPosition):F2}m, " +
+                    $"targetValid={movementSegmentValidated}, movementCommandAccepted={m_LastMovementTargetAccepted}, " +
+                    $"movementCommandIssuedForActiveTarget={(hasMovementTarget && m_LastMovementCommandIssued)}, commandTarget={m_LastMovementCommandTarget}, " +
+                    $"lastReject={movementRejectReason}, boundaryFollow={m_BoundaryFollowActive}, " +
+                    $"recoveryActive={m_RecoveryTargetActive}, recoveryTarget={m_RecoveryTarget}, " +
+                    $"recoveryStuckFor={m_StuckTimer:F2}s, recoveryCooldown={m_RecoveryCooldownTimer:F2}s, " +
+                    $"{BuildNearestFenceDiagnostic(dogPosition)}, {correction}.", this);
+                m_LastRobotDiagnosticState = state;
+            }
+            if (likelyStopped)
+            {
+                m_NextNoProgressDiagnosticTime = Time.time + Mathf.Max(1f, noProgressDiagnosticInterval);
+            }
 
             m_LastDogPosition = dogPosition;
             m_HasLastDogPosition = true;
@@ -1579,8 +1972,164 @@ namespace Controller
         {
             if (enableDebugLogs)
             {
-                Debug.Log($"[Control][RobotTarget] {message}", this);
+                Debug.Log($"[AutoShepherd][Navigation][Event] {message}", this);
             }
+        }
+
+        private void LogNavigationRecovery(string message)
+        {
+            if (enableDebugLogs)
+            {
+                Debug.Log($"[AutoShepherd][Navigation][Recovery] {message}", this);
+            }
+        }
+
+        private void RecordPerformanceTiming(ref PerformanceTiming timing, double startedAt)
+        {
+            if (enablePerformanceDiagnostics)
+            {
+                timing.Add((Time.realtimeSinceStartupAsDouble - startedAt) * 1000.0);
+            }
+        }
+
+        private void EmitPerformanceDiagnosticsIfDue()
+        {
+            double now = Time.realtimeSinceStartupAsDouble;
+            if (now < m_NextPerformanceDiagnosticTime)
+            {
+                return;
+            }
+
+            float interval = Mathf.Max(1f, performanceDiagnosticsInterval);
+            Debug.Log(
+                $"[AutoShepherd][Performance] window={interval:F1}s, " +
+                $"frame_ms[{m_PerformanceFrameTiming.Summary}], step_ms[{m_PerformanceStepTiming.Summary}], " +
+                $"geometry_ms[{m_PerformanceGeometryTiming.Summary}], sheep_gather_ms[{m_PerformanceSheepGatherTiming.Summary}], " +
+                $"clusters_ms[{m_PerformanceClusterTiming.Summary}], target_ms[{m_PerformanceTargetTiming.Summary}], " +
+                $"route_ms[{m_PerformanceRouteTiming.Summary}], visuals_ms[{m_PerformanceVisualTiming.Summary}], " +
+                $"planner_ms[{m_PerformancePlanningTiming.Summary}], smoothing_ms[{m_PerformanceSmoothingTiming.Summary}], " +
+                $"retreat_target_ms[{m_PerformanceRetreatTargetTiming.Summary}], arc_target_ms[{m_PerformanceArcTargetTiming.Summary}], " +
+                $"transition_setup_ms[{m_PerformanceTransitionSetupTiming.Summary}], " +
+                $"transition_planner_ms[{m_PerformanceTransitionPlanningTiming.Summary}], " +
+                $"transition_smoothing_ms[{m_PerformanceTransitionSmoothingTiming.Summary}], " +
+                $"boundary_search_ms[{m_PerformanceBoundarySearchTiming.Summary}], " +
+                $"transitionStarts={m_PerformanceTransitionStarts},directionReversals={m_PerformanceTransitionReversals}, " +
+                $"retreatSteps={m_PerformanceRetreatSteps},arcSteps={m_PerformanceArcSteps}, " +
+                $"plannerAttempts={m_PerformancePlannerAttempts},plannerFailures={m_PerformancePlannerFailures}, " +
+                $"transitionPlannerAttempts={m_PerformanceTransitionPlannerAttempts}, " +
+                $"transitionPlannerFailures={m_PerformanceTransitionPlannerFailures},smoothingRejections={m_PerformanceSmoothingRejections}, " +
+                $"boundarySearches={m_PerformanceBoundarySearches},boundarySearchFailures={m_PerformanceBoundarySearchFailures}, " +
+                $"boundaryCandidateChecks={m_PerformanceBoundaryCandidateChecks},noPathEvents={m_PerformanceNoPathEvents}, " +
+                $"components[{AutoShepherdLoopDiagnostics.ConsumeSummary()}].", this);
+
+            m_PerformanceFrameTiming = default;
+            m_PerformanceStepTiming = default;
+            m_PerformanceGeometryTiming = default;
+            m_PerformanceSheepGatherTiming = default;
+            m_PerformanceClusterTiming = default;
+            m_PerformanceTargetTiming = default;
+            m_PerformanceRouteTiming = default;
+            m_PerformanceVisualTiming = default;
+            m_PerformancePlanningTiming = default;
+            m_PerformanceSmoothingTiming = default;
+            m_PerformanceRetreatTargetTiming = default;
+            m_PerformanceArcTargetTiming = default;
+            m_PerformanceTransitionSetupTiming = default;
+            m_PerformanceTransitionPlanningTiming = default;
+            m_PerformanceTransitionSmoothingTiming = default;
+            m_PerformanceBoundarySearchTiming = default;
+            m_PerformanceTransitionStarts = 0;
+            m_PerformanceTransitionReversals = 0;
+            m_PerformanceRetreatSteps = 0;
+            m_PerformanceArcSteps = 0;
+            m_PerformancePlannerAttempts = 0;
+            m_PerformancePlannerFailures = 0;
+            m_PerformanceTransitionPlannerAttempts = 0;
+            m_PerformanceTransitionPlannerFailures = 0;
+            m_PerformanceSmoothingRejections = 0;
+            m_PerformanceBoundarySearches = 0;
+            m_PerformanceBoundarySearchFailures = 0;
+            m_PerformanceBoundaryCandidateChecks = 0;
+            m_PerformanceNoPathEvents = 0;
+            m_NextPerformanceDiagnosticTime = now + interval;
+        }
+
+        private string BuildNavigationDiagnosticContext(Vector3 requestedStart, Vector3 requestedTarget)
+        {
+            string activeTarget = dogController != null && dogController.HasTarget
+                ? dogController.CurrentTarget.ToString()
+                : "none";
+            string activeWaypoint = m_NavigationWaypointIndex >= 0 && m_NavigationWaypointIndex < m_NavigationPath.Count
+                ? m_NavigationPath[m_NavigationWaypointIndex].ToString()
+                : "none";
+            string collider = "none";
+            if (TryGetFencePathHit(requestedStart, requestedTarget, out RaycastHit hit) && hit.collider != null)
+            {
+                collider = $"{hit.collider.name}(tag={hit.collider.tag},distance={hit.distance:F2}m,point={hit.point})";
+            }
+
+            return $"requestedFrom={requestedStart}, requestedTarget={requestedTarget}, activeTarget={activeTarget}, " +
+                $"waypoint={activeWaypoint}, waypointIndex={m_NavigationWaypointIndex}, pathCount={m_NavigationPath.Count}, " +
+                $"plannerPending={m_NavigationPlanningPending}(synchronous), plannerSucceeded={m_LastPlannerAttemptSucceeded}, " +
+                $"planStatus='{m_LastNavigationPlanStatus}', planFailure='{m_LastPlanningFailureReason}', " +
+                $"boundaryCandidateChecks={m_LastBoundaryCandidateChecks}, phase={m_TransitionPhase}, rawWaypoints={m_LastRawWaypointCount}, " +
+                $"smoothedWaypoints={m_LastSmoothedWaypointCount}, fenceCollider={collider}, recoveryActive={m_RecoveryTargetActive}, recoveryTarget=" +
+                $"{(m_RecoveryTargetActive ? m_RecoveryTarget.ToString() : "none")}";
+        }
+
+        private void LogNoPathDiagnostic(Vector3 requestedStart, Vector3 requestedTarget, string reason)
+        {
+            if (enablePerformanceDiagnostics)
+            {
+                m_PerformanceNoPathEvents++;
+            }
+            if (!enableDebugLogs || Time.time < m_NextNoPathDiagnosticTime)
+            {
+                return;
+            }
+
+            m_NextNoPathDiagnosticTime = Time.time + Mathf.Max(1f, minimumReplanInterval);
+            Debug.LogWarning(
+                $"[AutoShepherd][Navigation][NoPath] reason={reason}, {BuildNavigationDiagnosticContext(requestedStart, requestedTarget)}", this);
+        }
+
+        private Vector3 GetActiveWaypoint()
+        {
+            return m_NavigationWaypointIndex >= 0 && m_NavigationWaypointIndex < m_NavigationPath.Count
+                ? m_NavigationPath[m_NavigationWaypointIndex]
+                : Vector3.zero;
+        }
+
+        private float GetActiveWaypointDistance(Vector3 position)
+        {
+            return m_NavigationWaypointIndex >= 0 && m_NavigationWaypointIndex < m_NavigationPath.Count
+                ? Vector3.Distance(Planar(position), Planar(m_NavigationPath[m_NavigationWaypointIndex]))
+                : -1f;
+        }
+
+        private string BuildNearestFenceDiagnostic(Vector3 position)
+        {
+            Collider nearest = null;
+            float nearestDistance = float.PositiveInfinity;
+            for (int i = 0; i < m_PhysicalFenceColliders.Count; i++)
+            {
+                Collider collider = m_PhysicalFenceColliders[i];
+                if (collider == null || !collider.enabled || !collider.gameObject.activeInHierarchy)
+                {
+                    continue;
+                }
+
+                float distance = Vector3.Distance(position, collider.bounds.ClosestPoint(position));
+                if (distance < nearestDistance)
+                {
+                    nearest = collider;
+                    nearestDistance = distance;
+                }
+            }
+
+            return nearest != null
+                ? $"nearestFenceCollider={nearest.name}, nearestFenceBoundsDistance={nearestDistance:F2}m"
+                : "nearestFenceCollider=none, nearestFenceBoundsDistance=-1m";
         }
 
         private List<Vector3> SelectPriorityCluster(List<List<Vector3>> clusters, List<Vector3> fallbackSheepPositions, Vector3 goalPosition)
@@ -1781,11 +2330,15 @@ namespace Controller
 
         private bool EnsurePhysicalFenceGeometryCurrent()
         {
-            if (Time.time < m_NextFenceGeometryRefreshTime)
+            if (m_FenceGeometryReady)
             {
-                return m_FenceGeometryReady;
+                if (m_FenceManager == null || !m_FenceManager.IsGeneratingFences)
+                {
+                    return true;
+                }
+
+                m_FenceGeometryReady = false;
             }
-            m_NextFenceGeometryRefreshTime = Time.time + 0.5f;
 
             FenceManager fenceManager = FindFirstObjectByType<FenceManager>();
             if (fenceManager != null && fenceManager.IsGeneratingFences)
@@ -1794,22 +2347,10 @@ namespace Controller
                 return false;
             }
 
-            if (fenceManager != null && fenceManager.TryGetBoundaryWorldPoints(out List<Vector3> worldBoundary) &&
-                IsFieldBoundaryDifferent(worldBoundary))
-            {
-                RefreshFieldBounds();
-            }
-
             m_PhysicalFenceColliders.Clear();
             if (fenceManager != null)
             {
                 fenceManager.GetPhysicalFenceColliders(m_PhysicalFenceColliders, dogController != null ? dogController.gameObject.layer : 0);
-            }
-
-            int signature = GetFenceGeometrySignature(m_PhysicalFenceColliders);
-            if (fenceManager == m_FenceManager && signature == m_FenceGeometrySignature && m_FenceGeometryReady)
-            {
-                return true;
             }
 
             m_FenceColliderLayerMask = BuildFenceColliderLayerMask(false);
@@ -1826,67 +2367,14 @@ namespace Controller
             }
 
             m_FenceManager = fenceManager;
-            m_FenceGeometrySignature = signature;
             m_FenceGeometryReady = true;
             m_HasNavigationPath = false;
             m_NavigationPath.Clear();
             m_BoundaryFollowOnPhysicalObstacle = false;
             m_BoundaryFollowPhysicalObstacleIndex = -1;
             m_BoundaryFollowActive = false;
-            RebuildValidInteriorSamples();
+            RefreshFieldBounds();
             return true;
-        }
-
-        private bool IsFieldBoundaryDifferent(List<Vector3> worldBoundary)
-        {
-            if (worldBoundary == null || worldBoundary.Count != m_FieldPolygon.Count)
-            {
-                return true;
-            }
-
-            for (int i = 0; i < worldBoundary.Count; i++)
-            {
-                if ((new Vector2(worldBoundary[i].x, worldBoundary[i].z) - m_FieldPolygon[i]).sqrMagnitude > 0.0001f)
-                {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        private static int GetFenceGeometrySignature(List<Collider> colliders)
-        {
-            unchecked
-            {
-                int hash = 17;
-                hash = hash * 31 + colliders.Count;
-                for (int i = 0; i < colliders.Count; i++)
-                {
-                    Collider collider = colliders[i];
-                    hash = hash * 31 + collider.GetInstanceID();
-                    hash = hash * 31 + collider.gameObject.layer;
-                    hash = hash * 31 + (collider.enabled ? 1 : 0);
-                    hash = hash * 31 + (collider.gameObject.activeInHierarchy ? 1 : 0);
-                    Matrix4x4 matrix = collider.transform.localToWorldMatrix;
-                    for (int element = 0; element < 16; element++)
-                    {
-                        hash = hash * 31 + Mathf.RoundToInt(matrix[element] * 1000f);
-                    }
-                    Bounds bounds = collider.bounds;
-                    hash = hash * 31 + Mathf.RoundToInt(bounds.center.x * 1000f);
-                    hash = hash * 31 + Mathf.RoundToInt(bounds.center.y * 1000f);
-                    hash = hash * 31 + Mathf.RoundToInt(bounds.center.z * 1000f);
-                    hash = hash * 31 + Mathf.RoundToInt(bounds.size.x * 1000f);
-                    hash = hash * 31 + Mathf.RoundToInt(bounds.size.y * 1000f);
-                    hash = hash * 31 + Mathf.RoundToInt(bounds.size.z * 1000f);
-                    MeshCollider meshCollider = collider as MeshCollider;
-                    if (meshCollider != null && meshCollider.sharedMesh != null)
-                    {
-                        hash = hash * 31 + meshCollider.sharedMesh.GetInstanceID();
-                    }
-                }
-                return hash;
-            }
         }
 
         private void RefreshFieldBounds()
@@ -1912,7 +2400,10 @@ namespace Controller
                 new Vector3((min.x + max.x) * 0.5f, 0f, (min.y + max.y) * 0.5f),
                 new Vector3(max.x - min.x, 1000f, max.y - min.y));
             m_HasFieldBounds = true;
-            RebuildValidInteriorSamples();
+            if (m_FenceGeometryReady)
+            {
+                RebuildValidInteriorSamples();
+            }
         }
 
         private void RefreshFencePolygon()
@@ -2200,6 +2691,33 @@ namespace Controller
             Vector3 intendedClusterCenter,
             out Vector3 alternative)
         {
+            if (!enablePerformanceDiagnostics)
+            {
+                return TryFindBoundaryAlternativeCore(
+                    dogPosition, validatedGoal, intendedTarget, intendedClusterCenter, out alternative);
+            }
+
+            double startedAt = Time.realtimeSinceStartupAsDouble;
+            bool found = TryFindBoundaryAlternativeCore(
+                dogPosition, validatedGoal, intendedTarget, intendedClusterCenter, out alternative);
+            m_PerformanceBoundarySearchTiming.Add((Time.realtimeSinceStartupAsDouble - startedAt) * 1000.0);
+            m_PerformanceBoundarySearches++;
+            m_PerformanceBoundaryCandidateChecks += m_LastBoundaryCandidateChecks;
+            if (!found)
+            {
+                m_PerformanceBoundarySearchFailures++;
+            }
+            return found;
+        }
+
+        private bool TryFindBoundaryAlternativeCore(
+            Vector3 dogPosition,
+            Vector3 validatedGoal,
+            Vector3 intendedTarget,
+            Vector3 intendedClusterCenter,
+            out Vector3 alternative)
+        {
+            m_LastBoundaryCandidateChecks = 0;
             alternative = dogPosition;
             Vector3 rayOrigin = dogPosition + Vector3.up * Mathf.Max(0.05f, dogFenceProbeHeight);
             Vector3 rayDestination = validatedGoal + Vector3.up * Mathf.Max(0.05f, dogFenceProbeHeight);
@@ -2302,6 +2820,7 @@ namespace Controller
                 int direction = GetBoundarySearchDirection(preferredDirection, pass);
                 for (int i = 0; i < offsets.Length; i++)
                 {
+                    m_LastBoundaryCandidateChecks++;
                     if (!TryGetInsetBoundaryPoint(startEdgeIndex, boundaryT, direction, offsets[i], dogPosition.y,
                         out Vector3 candidate, out int candidateEdgeIndex, out float candidateT))
                     {
@@ -2933,12 +3452,12 @@ namespace Controller
             m_PlannedPathRenderer = pathObject.AddComponent<LineRenderer>();
             m_PlannedPathRenderer.useWorldSpace = true;
             m_PlannedPathRenderer.loop = false;
-            m_PlannedPathRenderer.widthMultiplier = 0.14f;
+            m_PlannedPathRenderer.widthMultiplier = Mathf.Max(0.01f, plannedPathWidth);
             m_PlannedPathRenderer.numCapVertices = 2;
             m_PlannedPathRenderer.numCornerVertices = 2;
             m_PlannedPathRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             m_PlannedPathRenderer.receiveShadows = false;
-            Color pathColor = new Color(0.12f, 0.78f, 0.94f, 0.92f);
+            Color pathColor = plannedPathColor;
             m_PlannedPathRenderer.startColor = pathColor;
             m_PlannedPathRenderer.endColor = pathColor;
             Shader shader = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Sprites/Default");
@@ -2962,7 +3481,11 @@ namespace Controller
             for (int i = 0; i < m_NavigationPath.Count; i++)
             {
                 Vector3 point = m_NavigationPath[i];
-                if (TryGetGroundProjectedPoint(point, out Vector3 projected)) point = projected;
+                if (TryGetGroundProjectedPoint(point, out Vector3 projected))
+                {
+                    projected.y += plannedPathSurfaceOffset - debugVerticalOffset;
+                    point = projected;
+                }
                 m_PlannedPathRenderer.SetPosition(i, point);
             }
         }

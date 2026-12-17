@@ -65,7 +65,7 @@ namespace AutoShepherd
                     continue;
                 }
 
-                Transform logoParent = FindDescendant(root, "SharedBranding") ?? root;
+                Transform logoParent = root;
                 Transform logoTransform = logoParent.Find("AutoShepherdOfficialLogo");
                 if (logoTransform == null)
                 {
@@ -79,8 +79,8 @@ namespace AutoShepherd
                 logoRect.anchorMin = new Vector2(0f, 1f);
                 logoRect.anchorMax = new Vector2(0f, 1f);
                 logoRect.pivot = new Vector2(0f, 1f);
-                logoRect.anchoredPosition = new Vector2(12f, -4f);
-                logoRect.sizeDelta = new Vector2(320f, 90f);
+                logoRect.anchoredPosition = new Vector2(20f, -18f);
+                logoRect.sizeDelta = new Vector2(280f, 50f);
 
                 Image logoImage = logoTransform.GetComponent<Image>();
                 logoImage.sprite = selectedLogo;

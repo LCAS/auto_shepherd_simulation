@@ -46,6 +46,25 @@ namespace AutoShepherd
             BuildDashboard();
         }
 
+        public void SetVerticalBounds(float bottom, float top)
+        {
+            if (graphRegion == null)
+            {
+                return;
+            }
+
+            graphRegion.anchorMin = new Vector2(graphRegion.anchorMin.x, Mathf.Clamp01(bottom));
+            graphRegion.anchorMax = new Vector2(graphRegion.anchorMax.x, Mathf.Clamp01(top));
+
+            Transform summary = transform.Find("Summary");
+            if (summary is RectTransform summaryRect)
+            {
+                summaryRect.anchorMin = new Vector2(summaryRect.anchorMin.x, 0.27f);
+                summaryRect.anchorMax = new Vector2(summaryRect.anchorMax.x, 0.33f);
+                summaryRect.anchoredPosition = Vector2.zero;
+            }
+        }
+
         public void BuildDashboard()
         {
             if (analysis == null || graphRegion == null || _graphs.Count > 0)

@@ -165,6 +165,25 @@ namespace AutoShepherd
 
         private void Update()
         {
+            if (!AutoShepherdLoopDiagnostics.Enabled)
+            {
+                UpdateCore();
+                return;
+            }
+
+            double startedAt = Time.realtimeSinceStartupAsDouble;
+            try
+            {
+                UpdateCore();
+            }
+            finally
+            {
+                AutoShepherdLoopDiagnostics.Record(AutoShepherdLoopComponent.ObjectiveController, startedAt);
+            }
+        }
+
+        private void UpdateCore()
+        {
             _objectiveElapsedSeconds += Time.deltaTime;
             if (!enableRecurringObjectives)
             {

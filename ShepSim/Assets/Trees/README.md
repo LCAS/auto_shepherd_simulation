@@ -1,0 +1,3 @@
+Place tree prefabs in this folder. The AutoShepherd vegetation catalogue refreshes from this folder in the Unity Editor; imported prefabs are included in player builds through the serialized catalogue.
+
+Recommended: upright FBX source models with Unity prefabs, several visually distinct variants, shared URP materials, a root at ground level, roughly 2k-8k triangles per tree, and optional LOD Groups for detailed assets. Decorative trees do not need colliders.

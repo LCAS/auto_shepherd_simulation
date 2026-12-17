@@ -83,6 +83,25 @@ namespace AutoShepherd
 
         protected override void OnPopulateMesh(VertexHelper vertexHelper)
         {
+            if (!AutoShepherdLoopDiagnostics.Enabled)
+            {
+                PopulateProgressMesh(vertexHelper);
+                return;
+            }
+
+            double startedAt = Time.realtimeSinceStartupAsDouble;
+            try
+            {
+                PopulateProgressMesh(vertexHelper);
+            }
+            finally
+            {
+                AutoShepherdLoopDiagnostics.Record(AutoShepherdLoopComponent.ProgressMeshBuild, startedAt);
+            }
+        }
+
+        private void PopulateProgressMesh(VertexHelper vertexHelper)
+        {
             vertexHelper.Clear();
             Rect rect = GetPixelAdjustedRect();
             if (rect.width <= 0f || rect.height <= 0f)
@@ -101,6 +120,25 @@ namespace AutoShepherd
         }
 
         private void Update()
+        {
+            if (!AutoShepherdLoopDiagnostics.Enabled)
+            {
+                UpdateCore();
+                return;
+            }
+
+            double startedAt = Time.realtimeSinceStartupAsDouble;
+            try
+            {
+                UpdateCore();
+            }
+            finally
+            {
+                AutoShepherdLoopDiagnostics.Record(AutoShepherdLoopComponent.PresentationProgress, startedAt);
+            }
+        }
+
+        private void UpdateCore()
         {
             ApplyFillWidth();
             UpdateSharedEnergyText();

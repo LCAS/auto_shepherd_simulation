@@ -103,6 +103,7 @@ public class FenceManager : MonoBehaviour
         else
         {
             InitializeFencePoses();
+            StartCoroutine(GenerateVegetationAfterSetup());
         }
     }
 
@@ -131,6 +132,26 @@ public class FenceManager : MonoBehaviour
 
         Physics.SyncTransforms();
         BuildFromYamlAndSpawn();
+        while (_spawnRoutine != null)
+        {
+            yield return null;
+        }
+
+        AutoShepherd.AutoShepherdProceduralVegetation vegetation = GetComponent<AutoShepherd.AutoShepherdProceduralVegetation>();
+        if (vegetation != null)
+        {
+            vegetation.GenerateAroundField(this);
+        }
+    }
+
+    private IEnumerator GenerateVegetationAfterSetup()
+    {
+        yield return null;
+        AutoShepherd.AutoShepherdProceduralVegetation vegetation = GetComponent<AutoShepherd.AutoShepherdProceduralVegetation>();
+        if (vegetation != null)
+        {
+            vegetation.GenerateAroundField(this);
+        }
     }
 
     private void InitializeFencePoses()

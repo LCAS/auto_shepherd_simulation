@@ -1,0 +1,3 @@
+Place bush and low-vegetation prefabs in this folder. The AutoShepherd vegetation catalogue refreshes from this folder in the Unity Editor; imported prefabs are included in player builds through the serialized catalogue.
+
+Recommended: FBX source models with Unity prefabs, several low-poly variants, shared URP materials, a root at ground level, roughly 500-3k triangles per bush, and no colliders for decorative assets.

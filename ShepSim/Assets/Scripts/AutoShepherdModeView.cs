@@ -12,6 +12,7 @@ namespace AutoShepherd
         [SerializeField] private GameObject container;
         [SerializeField] private TMP_Text value;
         private Image occupancyFill;
+        private RectTransform occupancyThresholdMarker;
 
         public void Configure(GameObject metricContainer, TMP_Text metricValue)
         {
@@ -32,7 +33,7 @@ namespace AutoShepherd
             }
         }
 
-        public void SetOccupancy(float proportion)
+        public void SetOccupancy(float proportion, float threshold)
         {
             if (container == null)
             {
@@ -40,9 +41,17 @@ namespace AutoShepherd
             }
 
             EnsureOccupancyFill();
+            float normalizedOccupancy = Mathf.Clamp01(proportion);
+            float normalizedThreshold = Mathf.Clamp01(threshold);
             if (occupancyFill != null)
             {
-                occupancyFill.fillAmount = Mathf.Clamp01(proportion);
+                occupancyFill.fillAmount = normalizedOccupancy;
+                occupancyFill.color = GetOccupancyColor(normalizedOccupancy, normalizedThreshold);
+            }
+            if (occupancyThresholdMarker != null)
+            {
+                occupancyThresholdMarker.anchorMin = new Vector2(normalizedThreshold, 0f);
+                occupancyThresholdMarker.anchorMax = new Vector2(normalizedThreshold, 1f);
             }
         }
 
@@ -73,6 +82,7 @@ namespace AutoShepherd
                 Image trackImage = track.GetComponent<Image>();
                 trackImage.color = new Color(0.22f, 0.29f, 0.31f, 0.9f);
                 trackImage.raycastTarget = false;
+                trackRect.sizeDelta = new Vector2(0f, 6f);
 
                 GameObject fillObject = new GameObject("Fill", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
                 fillObject.layer = container.layer;
@@ -89,6 +99,16 @@ namespace AutoShepherd
                 occupancyFill.fillOrigin = (int)Image.OriginHorizontal.Left;
                 occupancyFill.color = new Color(0.4745098f, 0.84313726f, 0.63529414f, 1f);
                 occupancyFill.raycastTarget = false;
+
+                GameObject markerObject = new GameObject("Threshold", typeof(RectTransform), typeof(CanvasRenderer), typeof(Image));
+                markerObject.layer = container.layer;
+                markerObject.transform.SetParent(track, false);
+                occupancyThresholdMarker = markerObject.GetComponent<RectTransform>();
+                occupancyThresholdMarker.pivot = new Vector2(0.5f, 0.5f);
+                occupancyThresholdMarker.sizeDelta = new Vector2(2f, 0f);
+                Image markerImage = markerObject.GetComponent<Image>();
+                markerImage.color = new Color(0.92f, 0.96f, 0.93f, 0.9f);
+                markerImage.raycastTarget = false;
             }
             else
             {
@@ -97,7 +117,23 @@ namespace AutoShepherd
                 {
                     occupancyFill = fill.GetComponent<Image>();
                 }
+                Transform marker = track.Find("Threshold");
+                if (marker != null)
+                {
+                    occupancyThresholdMarker = marker as RectTransform;
+                }
             }
+        }
+
+        private static Color GetOccupancyColor(float occupancy, float threshold)
+        {
+            float progress = Mathf.Clamp01(occupancy / Mathf.Max(0.01f, threshold));
+            Color red = new Color(0.86f, 0.31f, 0.27f, 1f);
+            Color amber = new Color(0.94f, 0.68f, 0.27f, 1f);
+            Color green = new Color(0.34f, 0.76f, 0.49f, 1f);
+            return progress < 0.5f
+                ? Color.Lerp(red, amber, progress * 2f)
+                : Color.Lerp(amber, green, (progress - 0.5f) * 2f);
         }
     }
 
@@ -191,8 +227,8 @@ namespace AutoShepherd
             robotToNearestSheep.Render(snapshot.hasRobot && snapshot.hasFlock && snapshot.robotToNearestSheepDistance > 0f, $"{snapshot.robotToNearestSheepDistance:0.0} m");
             primaryTarget.Render(snapshot.hasTarget, $"{snapshot.proportionWithinPrimaryTarget * 100f:0}%");
             outerTarget.Render(snapshot.hasTarget, $"{snapshot.proportionWithinOuterTolerance * 100f:0}%");
-            primaryTarget.SetOccupancy(snapshot.proportionWithinPrimaryTarget);
-            outerTarget.SetOccupancy(snapshot.proportionWithinOuterTolerance);
+            primaryTarget.SetOccupancy(snapshot.proportionWithinPrimaryTarget, snapshot.requiredPrimaryTargetProportion);
+            outerTarget.SetOccupancy(snapshot.proportionWithinOuterTolerance, snapshot.requiredOuterToleranceProportion);
             targetProgress.Render(false, string.Empty);
             completedObjectives.Render(snapshot.hasTarget, snapshot.completedObjectives.ToString("0"));
             elapsedTime.Render(true, FormatDuration(snapshot.elapsedSimulationSeconds));

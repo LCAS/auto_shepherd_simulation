@@ -153,6 +153,25 @@ namespace AutoShepherd
 
         private void Update()
         {
+            if (!AutoShepherdLoopDiagnostics.Enabled)
+            {
+                UpdateCore();
+                return;
+            }
+
+            double startedAt = Time.realtimeSinceStartupAsDouble;
+            try
+            {
+                UpdateCore();
+            }
+            finally
+            {
+                AutoShepherdLoopDiagnostics.Record(AutoShepherdLoopComponent.EnergyTelemetry, startedAt);
+            }
+        }
+
+        private void UpdateCore()
+        {
             AccumulateSimulationEnergy(Time.deltaTime, Time.frameCount);
         }
 
