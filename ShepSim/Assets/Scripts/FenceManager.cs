@@ -91,11 +91,14 @@ public class FenceManager : MonoBehaviour
     public float prefabYawOffsetDegrees = 90f;
 
     private Coroutine _spawnRoutine;
+    private float _startupPreviousTimeScale = 1f;
+    private bool _startupPauseHeld;
 
     public bool IsGeneratingFences => _spawnRoutine != null;
 
     private void Start()
     {
+        HoldStartupPause();
         if (spawnOnStart)
         {
             StartCoroutine(SpawnOnStartRoutine());
@@ -141,7 +144,12 @@ public class FenceManager : MonoBehaviour
         if (vegetation != null)
         {
             vegetation.GenerateAroundField(this);
+            while (vegetation != null && !vegetation.IsTreeSpawnComplete)
+            {
+                yield return null;
+            }
         }
+        ReleaseStartupPause();
     }
 
     private IEnumerator GenerateVegetationAfterSetup()
@@ -151,7 +159,42 @@ public class FenceManager : MonoBehaviour
         if (vegetation != null)
         {
             vegetation.GenerateAroundField(this);
+            while (vegetation != null && !vegetation.IsTreeSpawnComplete)
+            {
+                yield return null;
+            }
         }
+        ReleaseStartupPause();
+    }
+
+    private void HoldStartupPause()
+    {
+        if (_startupPauseHeld)
+        {
+            return;
+        }
+
+        _startupPauseHeld = true;
+        _startupPreviousTimeScale = Time.timeScale;
+        Time.timeScale = 0f;
+        Debug.Log("[FenceManager] Simulation paused until the startup tree batch is spawned.", this);
+    }
+
+    private void ReleaseStartupPause()
+    {
+        if (!_startupPauseHeld)
+        {
+            return;
+        }
+
+        Time.timeScale = _startupPreviousTimeScale;
+        _startupPauseHeld = false;
+        Debug.Log("[FenceManager] Startup trees are ready; simulation resumed.", this);
+    }
+
+    private void OnDestroy()
+    {
+        ReleaseStartupPause();
     }
 
     private void InitializeFencePoses()

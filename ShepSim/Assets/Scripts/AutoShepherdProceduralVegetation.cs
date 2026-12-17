@@ -6,6 +6,20 @@ namespace AutoShepherd
 {
     public sealed class AutoShepherdProceduralVegetation : MonoBehaviour
     {
+        private readonly struct VegetationCandidate
+        {
+            public readonly Vector2 position;
+            public readonly float distanceSquaredFromCenter;
+            public readonly double tieBreak;
+
+            public VegetationCandidate(Vector2 candidatePosition, float distanceSquared, double tieBreakValue)
+            {
+                position = candidatePosition;
+                distanceSquaredFromCenter = distanceSquared;
+                tieBreak = tieBreakValue;
+            }
+        }
+
         [Header("Assets")]
         [SerializeField] private AutoShepherdVegetationCatalogue catalogue;
         [SerializeField] private Transform vegetationRoot;
@@ -17,12 +31,31 @@ namespace AutoShepherd
         [SerializeField, Min(1)] private int randomSeed = 731;
 
         [Header("Tree distribution")]
-        [SerializeField, Min(0.5f)] private float treeCandidateSpacing = 4.2f;
-        [SerializeField, Range(0f, 1f)] private float treeMinimumDensity = 0.14f;
-        [SerializeField, Range(0f, 1f)] private float treeMaximumDensity = 0.78f;
-        [SerializeField, Min(0.001f)] private float treePatchFrequency = 0.035f;
-        [SerializeField, Min(0)] private int maximumTrees = 220;
-        [SerializeField, Range(0.75f, 1.35f)] private Vector2 treeScaleRange = new Vector2(0.75f, 1.35f);
+        [SerializeField, Min(0.5f)] private float treeCandidateSpacing = 1.4f;
+        [SerializeField, Range(0f, 1f)] private float treeMinimumDensity = 0.35f;
+        [SerializeField, Range(0f, 1f)] private float treeMaximumDensity = 0.9f;
+        [SerializeField, Min(0.001f)] private float treePatchFrequency = 0.025f;
+        [SerializeField, Min(0)] private int maximumTrees = 9000;
+        [SerializeField, Min(0f)] private float treeMaximumRadialDistance = 96f;
+        [SerializeField, Range(0.5f, 2f)] private Vector2 treeScaleRange = new Vector2(0.55f, 1.6f);
+
+        [Header("Ground detail distribution")]
+        [SerializeField, Min(0f)] private float groundDetailOutsideDistance = 14f;
+        [SerializeField, Min(0.5f)] private float grassCandidateSpacing = 1.8f;
+        [SerializeField, Range(0f, 1f)] private float grassMinimumDensity = 0.18f;
+        [SerializeField, Range(0f, 1f)] private float grassMaximumDensity = 0.4f;
+        [SerializeField, Min(0)] private int maximumGrass = 1600;
+        [SerializeField, Range(0.5f, 2f)] private Vector2 grassScaleRange = new Vector2(0.7f, 1.2f);
+        [SerializeField, Min(0.5f)] private float rockCandidateSpacing = 8f;
+        [SerializeField, Range(0f, 1f)] private float rockMinimumDensity = 0.025f;
+        [SerializeField, Range(0f, 1f)] private float rockMaximumDensity = 0.08f;
+        [SerializeField, Min(0)] private int maximumRocks = 180;
+        [SerializeField, Range(0.1f, 1f)] private Vector2 rockScaleRange = new Vector2(0.25f, 0.5f);
+        [SerializeField, Min(0.5f)] private float litterCandidateSpacing = 6f;
+        [SerializeField, Range(0f, 1f)] private float litterMinimumDensity = 0.04f;
+        [SerializeField, Range(0f, 1f)] private float litterMaximumDensity = 0.12f;
+        [SerializeField, Min(0)] private int maximumLitter = 220;
+        [SerializeField, Range(0.1f, 2f)] private Vector2 litterScaleRange = new Vector2(0.55f, 1.1f);
 
         [Header("Bush distribution")]
         [SerializeField, Min(0.5f)] private float bushCandidateSpacing = 2.3f;
@@ -39,11 +72,17 @@ namespace AutoShepherd
         private readonly List<Collider> _fenceColliders = new List<Collider>(512);
         private readonly List<Vector3> _treePositions = new List<Vector3>(256);
         private readonly List<Vector3> _bushPositions = new List<Vector3>(400);
+        private readonly List<Vector3> _grassPositions = new List<Vector3>(1600);
+        private readonly List<Vector3> _rockPositions = new List<Vector3>(180);
+        private readonly List<Vector3> _litterPositions = new List<Vector3>(220);
         private readonly RaycastHit[] _terrainHits = new RaycastHit[16];
         private Coroutine _generationRoutine;
         private System.Random _random;
         private Material _fallbackTreeMaterial;
         private Material _fallbackBushMaterial;
+        private bool _treeSpawnComplete = true;
+
+        public bool IsTreeSpawnComplete => _treeSpawnComplete;
 
         public void Configure(AutoShepherdVegetationCatalogue vegetationCatalogue, Collider terrainCollider)
         {
@@ -60,10 +99,12 @@ namespace AutoShepherd
         {
             if (fenceManager == null || !fenceManager.TryGetBoundaryWorldPoints(out List<Vector3> boundary) || boundary.Count < 3)
             {
+                _treeSpawnComplete = true;
                 Debug.LogWarning("[AutoShepherd][Environment][Vegetation] Field boundary is unavailable; vegetation generation skipped.", this);
                 return;
             }
 
+            _treeSpawnComplete = false;
             if (_generationRoutine != null)
             {
                 StopCoroutine(_generationRoutine);
@@ -79,11 +120,25 @@ namespace AutoShepherd
 
             _treePositions.Clear();
             _bushPositions.Clear();
+            _grassPositions.Clear();
+            _rockPositions.Clear();
+            _litterPositions.Clear();
             _random = new System.Random(randomSeed);
             BuildCandidates(boundary, _treePositions, maximumTrees, treeCandidateSpacing,
-                treeMinimumDensity, treeMaximumDensity, treePatchFrequency, treeFenceClearance, 3.5f, null, 0f, randomSeed);
+                treeMinimumDensity, treeMaximumDensity, treePatchFrequency, treeFenceClearance, 3.5f, null, 0f,
+                randomSeed, treeMaximumRadialDistance, false, float.PositiveInfinity, true);
             BuildCandidates(boundary, _bushPositions, maximumBushes, bushCandidateSpacing,
-                bushMinimumDensity, bushMaximumDensity, bushPatchFrequency, bushFenceClearance, 1.2f, _treePositions, 0.9f, randomSeed + 7919);
+                bushMinimumDensity, bushMaximumDensity, bushPatchFrequency, bushFenceClearance, 1.2f, _treePositions, 0.9f,
+                randomSeed + 7919, float.PositiveInfinity, false, float.PositiveInfinity, false);
+            BuildCandidates(boundary, _grassPositions, maximumGrass, grassCandidateSpacing,
+                grassMinimumDensity, grassMaximumDensity, 0.12f, 0.1f, 0.05f, null, 0f,
+                randomSeed + 15401, float.PositiveInfinity, true, groundDetailOutsideDistance, false);
+            BuildCandidates(boundary, _rockPositions, maximumRocks, rockCandidateSpacing,
+                rockMinimumDensity, rockMaximumDensity, 0.08f, 0.3f, 0.4f, null, 0f,
+                randomSeed + 21911, float.PositiveInfinity, true, groundDetailOutsideDistance, false);
+            BuildCandidates(boundary, _litterPositions, maximumLitter, litterCandidateSpacing,
+                litterMinimumDensity, litterMaximumDensity, 0.1f, 0.2f, 0.2f, null, 0f,
+                randomSeed + 28387, float.PositiveInfinity, true, groundDetailOutsideDistance, false);
             _generationRoutine = StartCoroutine(SpawnBatches(root));
         }
 
@@ -142,7 +197,11 @@ namespace AutoShepherd
             float vegetationRadius,
             IList<Vector3> avoidPositions,
             float interspeciesClearance,
-            int seed)
+            int seed,
+            float maximumRadialDistance,
+            bool includeFieldInterior,
+            float maximumOutsideFieldDistance,
+            bool prioritizeNearCenter)
         {
             if (maximumCount <= 0)
             {
@@ -157,76 +216,182 @@ namespace AutoShepherd
                 baseY += boundary[i].y;
             }
             baseY /= boundary.Count;
-            bounds.Expand(new Vector3(outerDistance * 2f, 0f, outerDistance * 2f));
+            Bounds fieldBounds = bounds;
+            Vector2 polygonCenter = GetPolygonCentroid(boundary);
+            Bounds terrainBounds = terrainColliderReference != null ? terrainColliderReference.bounds : default;
+            bool useTerrainBounds = terrainBounds.size.x > 0.01f && terrainBounds.size.z > 0.01f;
+            if (useTerrainBounds)
+            {
+                bounds = new Bounds(
+                    new Vector3(terrainBounds.center.x, baseY, terrainBounds.center.z),
+                    new Vector3(terrainBounds.size.x, 0f, terrainBounds.size.z));
+            }
+            else
+            {
+                bounds.Expand(new Vector3(outerDistance * 2f, 0f, outerDistance * 2f));
+            }
+
+            float maximumFieldDistance = useTerrainBounds
+                ? maximumOutsideFieldDistance
+                : Mathf.Min(outerDistance, maximumOutsideFieldDistance);
+            float minimumX = bounds.min.x;
+            float maximumX = bounds.max.x;
+            float minimumZ = bounds.min.z;
+            float maximumZ = bounds.max.z;
+            if (!float.IsPositiveInfinity(maximumFieldDistance))
+            {
+                minimumX = Mathf.Max(minimumX, fieldBounds.min.x - maximumFieldDistance);
+                maximumX = Mathf.Min(maximumX, fieldBounds.max.x + maximumFieldDistance);
+                minimumZ = Mathf.Max(minimumZ, fieldBounds.min.z - maximumFieldDistance);
+                maximumZ = Mathf.Min(maximumZ, fieldBounds.max.z + maximumFieldDistance);
+            }
+            if (maximumRadialDistance > 0f && !float.IsPositiveInfinity(maximumRadialDistance))
+            {
+                minimumX = Mathf.Max(minimumX, polygonCenter.x - maximumRadialDistance);
+                maximumX = Mathf.Min(maximumX, polygonCenter.x + maximumRadialDistance);
+                minimumZ = Mathf.Max(minimumZ, polygonCenter.y - maximumRadialDistance);
+                maximumZ = Mathf.Min(maximumZ, polygonCenter.y + maximumRadialDistance);
+            }
+            if (maximumX <= minimumX || maximumZ <= minimumZ) return;
+            bounds = new Bounds(
+                new Vector3((minimumX + maximumX) * 0.5f, baseY, (minimumZ + maximumZ) * 0.5f),
+                new Vector3(maximumX - minimumX, 0f, maximumZ - minimumZ));
 
             float step = Mathf.Max(0.5f, spacing);
             int columns = Mathf.CeilToInt(bounds.size.x / step);
             int rows = Mathf.CeilToInt(bounds.size.z / step);
             System.Random random = new System.Random(seed);
+            float sampleStepX = bounds.size.x / Mathf.Max(1, columns);
+            float sampleStepZ = bounds.size.z / Mathf.Max(1, rows);
+            float maximumRadialDistanceSquared = maximumRadialDistance > 0f
+                ? maximumRadialDistance * maximumRadialDistance
+                : float.PositiveInfinity;
+            int candidateCapacity = (int)Mathf.Min((long)columns * rows, (long)maximumCount * 2L);
+            List<VegetationCandidate> candidates = new List<VegetationCandidate>(candidateCapacity);
+
+            for (int row = 0; row < rows; row++)
+            {
+                for (int column = 0; column < columns; column++)
+                {
+                    float x = bounds.min.x + (column + (float)random.NextDouble()) * sampleStepX;
+                    float z = bounds.min.z + (row + (float)random.NextDouble()) * sampleStepZ;
+                    Vector2 candidate = new Vector2(x, z);
+                    float distanceSquared = (candidate - polygonCenter).sqrMagnitude;
+                    if (distanceSquared > maximumRadialDistanceSquared) continue;
+                    candidates.Add(new VegetationCandidate(candidate, distanceSquared, random.NextDouble()));
+                }
+            }
+
+            if (prioritizeNearCenter)
+            {
+                candidates.Sort(CompareVegetationCandidates);
+            }
+            else
+            {
+                for (int i = candidates.Count - 1; i > 0; i--)
+                {
+                    int swapIndex = random.Next(i + 1);
+                    VegetationCandidate candidate = candidates[i];
+                    candidates[i] = candidates[swapIndex];
+                    candidates[swapIndex] = candidate;
+                }
+            }
             Dictionary<Vector2Int, List<Vector2>> spatialBins = new Dictionary<Vector2Int, List<Vector2>>();
             float minimumSpacing = spacing * 0.72f;
             float minimumSpacingSquared = minimumSpacing * minimumSpacing;
-
-            for (int row = 0; row < rows && output.Count < maximumCount; row++)
+            for (int candidateIndex = 0; candidateIndex < candidates.Count && output.Count < maximumCount; candidateIndex++)
             {
-                for (int column = 0; column < columns && output.Count < maximumCount; column++)
+                Vector2 candidate = candidates[candidateIndex].position;
+                float x = candidate.x;
+                float z = candidate.y;
+                float distanceToField = DistanceToPolygon(candidate, boundary);
+                bool insideField = PointInPolygon(candidate, boundary);
+                if ((insideField && !includeFieldInterior) ||
+                    (!insideField && distanceToField > maximumFieldDistance) ||
+                    distanceToField < fenceClearance + vegetationRadius)
                 {
-                    float x = bounds.min.x + (column + (float)random.NextDouble()) * step;
-                    float z = bounds.min.z + (row + (float)random.NextDouble()) * step;
-                    Vector2 candidate = new Vector2(x, z);
-                    float distanceToField = DistanceToPolygon(candidate, boundary);
-                    if (PointInPolygon(candidate, boundary) || distanceToField < fenceClearance + vegetationRadius ||
-                        distanceToField > outerDistance)
-                    {
-                        continue;
-                    }
+                    continue;
+                }
 
-                    float noise = Mathf.PerlinNoise(
-                        (x + seed * 0.173f) * patchFrequency,
-                        (z - seed * 0.097f) * patchFrequency);
-                    float density = Mathf.Lerp(minimumDensity, maximumDensity, noise);
-                    if ((float)random.NextDouble() > density || IsTooCloseToFence(candidate, fenceClearance + vegetationRadius) ||
-                        IsTooCloseToPositions(candidate, avoidPositions, interspeciesClearance))
-                    {
-                        continue;
-                    }
+                float noise = Mathf.PerlinNoise(
+                    (x + seed * 0.173f) * patchFrequency,
+                    (z - seed * 0.097f) * patchFrequency);
+                float density = Mathf.Lerp(minimumDensity, maximumDensity, noise);
+                if ((float)random.NextDouble() > density || IsTooCloseToFence(candidate, fenceClearance + vegetationRadius) ||
+                    IsTooCloseToPositions(candidate, avoidPositions, interspeciesClearance))
+                {
+                    continue;
+                }
 
-                    Vector2Int bin = new Vector2Int(
-                        Mathf.FloorToInt(x / minimumSpacing),
-                        Mathf.FloorToInt(z / minimumSpacing));
-                    bool tooClose = false;
-                    for (int binX = -1; binX <= 1 && !tooClose; binX++)
+                Vector2Int bin = new Vector2Int(
+                    Mathf.FloorToInt(x / minimumSpacing),
+                    Mathf.FloorToInt(z / minimumSpacing));
+                bool tooClose = false;
+                for (int binX = -1; binX <= 1 && !tooClose; binX++)
+                {
+                    for (int binZ = -1; binZ <= 1 && !tooClose; binZ++)
                     {
-                        for (int binZ = -1; binZ <= 1 && !tooClose; binZ++)
+                        if (!spatialBins.TryGetValue(bin + new Vector2Int(binX, binZ), out List<Vector2> nearby))
                         {
-                            if (!spatialBins.TryGetValue(bin + new Vector2Int(binX, binZ), out List<Vector2> nearby))
+                            continue;
+                        }
+                        for (int i = 0; i < nearby.Count; i++)
+                        {
+                            if ((nearby[i] - candidate).sqrMagnitude < minimumSpacingSquared)
                             {
-                                continue;
-                            }
-                            for (int i = 0; i < nearby.Count; i++)
-                            {
-                                if ((nearby[i] - candidate).sqrMagnitude < minimumSpacingSquared)
-                                {
-                                    tooClose = true;
-                                    break;
-                                }
+                                tooClose = true;
+                                break;
                             }
                         }
                     }
-                    if (tooClose)
-                    {
-                        continue;
-                    }
-
-                    if (!spatialBins.TryGetValue(bin, out List<Vector2> binPoints))
-                    {
-                        binPoints = new List<Vector2>(4);
-                        spatialBins.Add(bin, binPoints);
-                    }
-                    binPoints.Add(candidate);
-                    output.Add(new Vector3(x, baseY, z));
                 }
+                if (tooClose)
+                {
+                    continue;
+                }
+
+                if (!spatialBins.TryGetValue(bin, out List<Vector2> binPoints))
+                {
+                    binPoints = new List<Vector2>(4);
+                    spatialBins.Add(bin, binPoints);
+                }
+                binPoints.Add(candidate);
+                output.Add(new Vector3(x, baseY, z));
             }
+        }
+
+        private static int CompareVegetationCandidates(VegetationCandidate first, VegetationCandidate second)
+        {
+            int radialOrder = first.distanceSquaredFromCenter.CompareTo(second.distanceSquaredFromCenter);
+            return radialOrder != 0 ? radialOrder : first.tieBreak.CompareTo(second.tieBreak);
+        }
+
+        private static Vector2 GetPolygonCentroid(IList<Vector3> polygon)
+        {
+            double twiceArea = 0d;
+            double weightedX = 0d;
+            double weightedZ = 0d;
+            for (int i = 0; i < polygon.Count; i++)
+            {
+                Vector3 current = polygon[i];
+                Vector3 next = polygon[(i + 1) % polygon.Count];
+                double cross = (double)current.x * next.z - (double)next.x * current.z;
+                twiceArea += cross;
+                weightedX += (current.x + next.x) * cross;
+                weightedZ += (current.z + next.z) * cross;
+            }
+
+            if (System.Math.Abs(twiceArea) > 0.000001d)
+            {
+                return new Vector2((float)(weightedX / (3d * twiceArea)), (float)(weightedZ / (3d * twiceArea)));
+            }
+
+            Vector2 average = Vector2.zero;
+            for (int i = 0; i < polygon.Count; i++)
+            {
+                average += new Vector2(polygon[i].x, polygon[i].z);
+            }
+            return average / Mathf.Max(1, polygon.Count);
         }
 
         private bool IsTooCloseToFence(Vector2 point, float clearance)
@@ -277,62 +442,94 @@ namespace AutoShepherd
         {
             Transform trees = CreateChildRoot(root, "Trees");
             Transform bushes = CreateChildRoot(root, "Bushes");
-            int spawnedThisFrame = 0;
-            int spawnedTrees = 0;
-            int spawnedBushes = 0;
-            int groundProjectionMisses = 0;
-            for (int i = 0; i < _treePositions.Count; i++)
-            {
-                if (SpawnVegetation(trees, _treePositions[i], catalogue != null ? catalogue.TreePrefabs : null, true))
-                {
-                    spawnedTrees++;
-                }
-                else
-                {
-                    groundProjectionMisses++;
-                }
-                if (++spawnedThisFrame >= Mathf.Max(1, instancesPerFrame))
-                {
-                    spawnedThisFrame = 0;
-                    yield return null;
-                }
-            }
-            for (int i = 0; i < _bushPositions.Count; i++)
-            {
-                if (SpawnVegetation(bushes, _bushPositions[i], catalogue != null ? catalogue.BushPrefabs : null, false))
-                {
-                    spawnedBushes++;
-                }
-                else
-                {
-                    groundProjectionMisses++;
-                }
-                if (++spawnedThisFrame >= Mathf.Max(1, instancesPerFrame))
-                {
-                    spawnedThisFrame = 0;
-                    yield return null;
-                }
-            }
+            Transform grass = CreateChildRoot(root, "Grass");
+            Transform rocks = CreateChildRoot(root, "Rocks");
+            Transform litter = CreateChildRoot(root, "GroundLitter");
+            GenerationStats stats = new GenerationStats();
+            yield return SpawnCategory(trees, _treePositions, catalogue != null ? catalogue.TreePrefabs : null,
+                treeScaleRange, true, true, SpawnKind.Tree, stats);
+            _treeSpawnComplete = true;
+            yield return SpawnCategory(bushes, _bushPositions, catalogue != null ? catalogue.BushPrefabs : null,
+                bushScaleRange, true, false, SpawnKind.Bush, stats);
+            yield return SpawnCategory(grass, _grassPositions, catalogue != null ? catalogue.GrassPrefabs : null,
+                grassScaleRange, false, false, SpawnKind.Grass, stats);
+            yield return SpawnCategory(rocks, _rockPositions, catalogue != null ? catalogue.RockPrefabs : null,
+                rockScaleRange, false, false, SpawnKind.Rock, stats);
+            yield return SpawnCategory(litter, _litterPositions, catalogue != null ? catalogue.LitterPrefabs : null,
+                litterScaleRange, false, false, SpawnKind.Litter, stats);
             _generationRoutine = null;
             Debug.Log(
-                $"[AutoShepherd][Environment][Vegetation] candidates=trees:{_treePositions.Count},bushes:{_bushPositions.Count}; " +
-                $"spawned=trees:{spawnedTrees},bushes:{spawnedBushes}; groundProjectionMisses={groundProjectionMisses}; seed={randomSeed}.", this);
+                $"[AutoShepherd][Environment][Vegetation] candidates=trees:{_treePositions.Count},bushes:{_bushPositions.Count}," +
+                $"grass:{_grassPositions.Count},rocks:{_rockPositions.Count},litter:{_litterPositions.Count}; " +
+                $"spawned=trees:{stats.trees},bushes:{stats.bushes},grass:{stats.grass},rocks:{stats.rocks},litter:{stats.litter}; " +
+                $"groundProjectionMisses={stats.groundProjectionMisses}; seed={randomSeed}.", this);
         }
 
-        private bool SpawnVegetation(Transform parent, Vector3 planarPosition, GameObject[] prefabs, bool isTree)
+        private enum SpawnKind { Tree, Bush, Grass, Rock, Litter }
+
+        private sealed class GenerationStats
         {
-            if (!TrySampleGround(planarPosition, out Vector3 position))
+            public int spawnedThisFrame;
+            public int trees;
+            public int bushes;
+            public int grass;
+            public int rocks;
+            public int litter;
+            public int groundProjectionMisses;
+        }
+
+        private IEnumerator SpawnCategory(
+            Transform parent,
+            IList<Vector3> positions,
+            GameObject[] prefabs,
+            Vector2 scaleRange,
+            bool allowFallback,
+            bool fallbackIsTree,
+            SpawnKind kind,
+            GenerationStats stats)
+        {
+            for (int i = 0; i < positions.Count; i++)
             {
-                return false;
+                if (SpawnVegetation(parent, positions[i], prefabs, scaleRange, allowFallback, fallbackIsTree))
+                {
+                    switch (kind)
+                    {
+                        case SpawnKind.Tree: stats.trees++; break;
+                        case SpawnKind.Bush: stats.bushes++; break;
+                        case SpawnKind.Grass: stats.grass++; break;
+                        case SpawnKind.Rock: stats.rocks++; break;
+                        case SpawnKind.Litter: stats.litter++; break;
+                    }
+                }
+                else if (prefabs != null && prefabs.Length > 0)
+                {
+                    stats.groundProjectionMisses++;
+                }
+
+                if (++stats.spawnedThisFrame >= Mathf.Max(1, instancesPerFrame))
+                {
+                    stats.spawnedThisFrame = 0;
+                    yield return null;
+                }
             }
+        }
+
+        private bool SpawnVegetation(
+            Transform parent,
+            Vector3 planarPosition,
+            GameObject[] prefabs,
+            Vector2 scaleRange,
+            bool allowFallback,
+            bool fallbackIsTree)
+        {
+            if (!TrySampleGround(planarPosition, out Vector3 position)) return false;
 
             GameObject prefab = ChoosePrefab(prefabs);
+            if (prefab == null && !allowFallback) return false;
             GameObject instance = prefab != null
                 ? Instantiate(prefab, position, Quaternion.identity, parent)
-                : CreateFallback(isTree, parent, position);
-            float scale = isTree
-                ? Mathf.Lerp(treeScaleRange.x, treeScaleRange.y, (float)_random.NextDouble())
-                : Mathf.Lerp(bushScaleRange.x, bushScaleRange.y, (float)_random.NextDouble());
+                : CreateFallback(fallbackIsTree, parent, position);
+            float scale = Mathf.Lerp(scaleRange.x, scaleRange.y, (float)_random.NextDouble());
             instance.transform.SetPositionAndRotation(position, Quaternion.Euler(0f, RandomYaw(), 0f));
             instance.transform.localScale *= scale;
             DisablePhysicsAndEnableInstancing(instance);

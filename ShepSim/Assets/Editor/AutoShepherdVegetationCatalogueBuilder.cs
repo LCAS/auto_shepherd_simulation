@@ -9,6 +9,24 @@ public static class AutoShepherdVegetationCatalogueBuilder
     private const string CataloguePath = "Assets/Settings/AutoShepherdVegetationCatalogue.asset";
     private const string ScenePath = "Assets/Scenes/Field Simulation.unity";
 
+    [MenuItem("AutoShepherd/Refresh Vegetation Catalogue Assets")]
+    public static void RefreshCatalogueAssets()
+    {
+        AutoShepherdVegetationCatalogue catalogue = AssetDatabase.LoadAssetAtPath<AutoShepherdVegetationCatalogue>(CataloguePath);
+        if (catalogue == null)
+        {
+            throw new System.InvalidOperationException($"Vegetation catalogue was not found at {CataloguePath}.");
+        }
+
+        catalogue.RefreshFromAssetFolders();
+        EditorUtility.SetDirty(catalogue);
+        AssetDatabase.SaveAssets();
+        Debug.Log(
+            $"[AutoShepherd][Environment][Vegetation] Catalogue refreshed: trees={catalogue.TreePrefabs.Length}, " +
+            $"bushes={catalogue.BushPrefabs.Length}, grass={catalogue.GrassPrefabs.Length}, " +
+            $"rocks={catalogue.RockPrefabs.Length}, litter={catalogue.LitterPrefabs.Length}.");
+    }
+
     [MenuItem("AutoShepherd/Create Vegetation Placeholders and Catalogue")]
     public static void BuildForActiveScene()
     {

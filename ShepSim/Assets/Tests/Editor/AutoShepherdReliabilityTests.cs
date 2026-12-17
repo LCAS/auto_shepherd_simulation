@@ -927,6 +927,70 @@ namespace AutoShepherdTests
         }
 
         [Test]
+        public void BoundaryAlternativeUsesNearbyPhysicalFenceWithoutDirectRayHit()
+        {
+            GameObject controlObject = new GameObject("NearbyPhysicalFenceControl");
+            Control control = controlObject.AddComponent<Control>();
+            List<Vector2> polygon = (List<Vector2>)typeof(Control)
+                .GetField("m_FieldPolygon", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(control);
+            polygon.AddRange(new[]
+            {
+                new Vector2(0f, 0f), new Vector2(30f, 0f),
+                new Vector2(30f, 30f), new Vector2(0f, 30f)
+            });
+            typeof(Control).GetField("m_HasFieldPolygon", BindingFlags.Instance | BindingFlags.NonPublic)
+                .SetValue(control, true);
+            List<List<Vector2>> obstacles = (List<List<Vector2>>)typeof(Control)
+                .GetField("m_FenceObstacleFootprints", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(control);
+            obstacles.Add(new List<Vector2>
+            {
+                new Vector2(10f, 9f), new Vector2(12f, 9f),
+                new Vector2(12f, 11f), new Vector2(10f, 11f)
+            });
+
+            MethodInfo findAlternative = typeof(Control).GetMethod("TryFindBoundaryAlternative", BindingFlags.Instance | BindingFlags.NonPublic);
+            Vector3 dogPosition = new Vector3(8f, 0f, 10f);
+            Vector3 goal = new Vector3(8f, 0f, 20f);
+            object[] arguments = { dogPosition, goal, goal, new Vector3(15f, 0f, 20f), null };
+
+            try
+            {
+                Assert.That((bool)findAlternative.Invoke(control, arguments), Is.True);
+                Assert.That((string)typeof(Control).GetField("m_LastBoundarySearchResult", BindingFlags.Instance | BindingFlags.NonPublic)
+                    .GetValue(control), Is.EqualTo("nearby_physical_obstacle_detour_selected"));
+                Assert.That((Vector3)arguments[4], Is.Not.EqualTo(dogPosition));
+            }
+            finally
+            {
+                Object.DestroyImmediate(controlObject);
+            }
+        }
+
+        [Test]
+        public void BoundaryFollowWaypointDoesNotStopAtArrivalRadius()
+        {
+            GameObject controlObject = new GameObject("BoundaryFollowArrivalPolicyControl");
+            Control control = controlObject.AddComponent<Control>();
+            FieldInfo boundaryFollowActive = typeof(Control).GetField("m_BoundaryFollowActive", BindingFlags.Instance | BindingFlags.NonPublic);
+            FieldInfo waypointIsFinal = typeof(Control).GetField("m_NavigationWaypointIsFinal", BindingFlags.Instance | BindingFlags.NonPublic);
+            MethodInfo shouldStop = typeof(Control).GetMethod("ShouldStopAtNavigationWaypoint", BindingFlags.Instance | BindingFlags.NonPublic);
+
+            try
+            {
+                boundaryFollowActive.SetValue(control, true);
+                waypointIsFinal.SetValue(control, true);
+                Assert.That((bool)shouldStop.Invoke(control, null), Is.False);
+
+                boundaryFollowActive.SetValue(control, false);
+                Assert.That((bool)shouldStop.Invoke(control, null), Is.True);
+            }
+            finally
+            {
+                Object.DestroyImmediate(controlObject);
+            }
+        }
+
+        [Test]
         public void DogTargetAndBoundaryFallbackRejectCapsuleOnlyFenceIntersection()
         {
             GameObject controlObject = new GameObject("TestControl");
@@ -1168,8 +1232,8 @@ namespace AutoShepherdTests
             List<Vector3> secondCandidates = new List<Vector3>();
             MethodInfo buildCandidates = typeof(AutoShepherdProceduralVegetation)
                 .GetMethod("BuildCandidates", BindingFlags.Instance | BindingFlags.NonPublic);
-            object[] firstArguments = { boundary, firstCandidates, 100, 2f, 0.3f, 0.8f, 0.08f, 2f, 1f, null, 0f, 1234 };
-            object[] secondArguments = { boundary, secondCandidates, 100, 2f, 0.3f, 0.8f, 0.08f, 2f, 1f, null, 0f, 1234 };
+            object[] firstArguments = { boundary, firstCandidates, 100, 2f, 0.3f, 0.8f, 0.08f, 2f, 1f, null, 0f, 1234, float.PositiveInfinity, false, float.PositiveInfinity, true };
+            object[] secondArguments = { boundary, secondCandidates, 100, 2f, 0.3f, 0.8f, 0.08f, 2f, 1f, null, 0f, 1234, float.PositiveInfinity, false, float.PositiveInfinity, true };
 
             try
             {
@@ -1193,6 +1257,173 @@ namespace AutoShepherdTests
                 Object.DestroyImmediate(firstObject);
                 Object.DestroyImmediate(secondObject);
             }
+        }
+
+        [Test]
+        public void VegetationCandidatesCoverTerrainBoundsWhenTreeLimitIsApplied()
+        {
+            GameObject generatorObject = new GameObject("TerrainVegetationGenerator");
+            GameObject terrainObject = new GameObject("VegetationTerrainBounds");
+            AutoShepherdProceduralVegetation generator = generatorObject.AddComponent<AutoShepherdProceduralVegetation>();
+            BoxCollider terrainCollider = terrainObject.AddComponent<BoxCollider>();
+            terrainCollider.size = new Vector3(100f, 1f, 100f);
+            typeof(AutoShepherdProceduralVegetation).GetField("terrainColliderReference", BindingFlags.Instance | BindingFlags.NonPublic)
+                .SetValue(generator, terrainCollider);
+            typeof(AutoShepherdProceduralVegetation).GetField("outerDistance", BindingFlags.Instance | BindingFlags.NonPublic)
+                .SetValue(generator, 15f);
+
+            List<Vector3> boundary = new List<Vector3>
+            {
+                new Vector3(-10f, 0f, -10f), new Vector3(10f, 0f, -10f),
+                new Vector3(10f, 0f, 10f), new Vector3(-10f, 0f, 10f)
+            };
+            List<Vector3> candidates = new List<Vector3>();
+            MethodInfo buildCandidates = typeof(AutoShepherdProceduralVegetation)
+                .GetMethod("BuildCandidates", BindingFlags.Instance | BindingFlags.NonPublic);
+
+            try
+            {
+                buildCandidates.Invoke(generator, new object[]
+                {
+                    boundary, candidates, 5000, 2f, 1f, 1f, 0.08f, 2f, 1f, null, 0f, 1234,
+                    float.PositiveInfinity, false, float.PositiveInfinity, true
+                });
+
+                Assert.That(candidates.Count, Is.GreaterThan(1000));
+                Assert.That(candidates.Exists(point => point.x < -35f), Is.True);
+                Assert.That(candidates.Exists(point => point.x > 35f), Is.True);
+                Assert.That(candidates.Exists(point => point.z < -35f), Is.True);
+                Assert.That(candidates.Exists(point => point.z > 35f), Is.True);
+            }
+            finally
+            {
+                Object.DestroyImmediate(generatorObject);
+                Object.DestroyImmediate(terrainObject);
+            }
+        }
+
+        [Test]
+        public void VegetationCandidatesAreOrderedOutwardFromPolygonCentroid()
+        {
+            GameObject generatorObject = new GameObject("RadialVegetationGenerator");
+            GameObject terrainObject = new GameObject("RadialVegetationTerrain");
+            AutoShepherdProceduralVegetation generator = generatorObject.AddComponent<AutoShepherdProceduralVegetation>();
+            BoxCollider terrainCollider = terrainObject.AddComponent<BoxCollider>();
+            terrainCollider.size = new Vector3(100f, 1f, 100f);
+            typeof(AutoShepherdProceduralVegetation).GetField("terrainColliderReference", BindingFlags.Instance | BindingFlags.NonPublic)
+                .SetValue(generator, terrainCollider);
+
+            List<Vector3> boundary = new List<Vector3>
+            {
+                new Vector3(-10f, 0f, -10f), new Vector3(10f, 0f, -10f),
+                new Vector3(10f, 0f, 10f), new Vector3(-10f, 0f, 10f)
+            };
+            List<Vector3> candidates = new List<Vector3>();
+            MethodInfo buildCandidates = typeof(AutoShepherdProceduralVegetation)
+                .GetMethod("BuildCandidates", BindingFlags.Instance | BindingFlags.NonPublic);
+
+            try
+            {
+                buildCandidates.Invoke(generator, new object[]
+                {
+                    boundary, candidates, 100, 2f, 1f, 1f, 0.08f, 2f, 1f, null, 0f, 5678,
+                    20f, false, float.PositiveInfinity, true
+                });
+
+                Assert.That(candidates.Count, Is.GreaterThan(50));
+                float previousDistanceSquared = -1f;
+                for (int i = 0; i < candidates.Count; i++)
+                {
+                    Vector3 candidate = candidates[i];
+                    float distanceSquared = candidate.x * candidate.x + candidate.z * candidate.z;
+                    Assert.That(distanceSquared, Is.GreaterThanOrEqualTo(previousDistanceSquared));
+                    Assert.That(distanceSquared, Is.LessThanOrEqualTo(400f));
+                    float outsideX = Mathf.Max(0f, Mathf.Abs(candidate.x) - 10f);
+                    float outsideZ = Mathf.Max(0f, Mathf.Abs(candidate.z) - 10f);
+                    float fieldClearance = Mathf.Sqrt(outsideX * outsideX + outsideZ * outsideZ);
+                    Assert.That(fieldClearance, Is.GreaterThanOrEqualTo(2.99f));
+                    previousDistanceSquared = distanceSquared;
+                }
+            }
+            finally
+            {
+                Object.DestroyImmediate(generatorObject);
+                Object.DestroyImmediate(terrainObject);
+            }
+        }
+
+        [Test]
+        public void VegetationGroundDetailsCoverFieldAndImmediateSurroundings()
+        {
+            GameObject generatorObject = new GameObject("GroundDetailGenerator");
+            GameObject terrainObject = new GameObject("GroundDetailTerrain");
+            AutoShepherdProceduralVegetation generator = generatorObject.AddComponent<AutoShepherdProceduralVegetation>();
+            BoxCollider terrainCollider = terrainObject.AddComponent<BoxCollider>();
+            terrainCollider.size = new Vector3(100f, 1f, 100f);
+            typeof(AutoShepherdProceduralVegetation).GetField("terrainColliderReference", BindingFlags.Instance | BindingFlags.NonPublic)
+                .SetValue(generator, terrainCollider);
+
+            List<Vector3> boundary = new List<Vector3>
+            {
+                new Vector3(-10f, 0f, -10f), new Vector3(10f, 0f, -10f),
+                new Vector3(10f, 0f, 10f), new Vector3(-10f, 0f, 10f)
+            };
+            List<Vector3> candidates = new List<Vector3>();
+            MethodInfo buildCandidates = typeof(AutoShepherdProceduralVegetation)
+                .GetMethod("BuildCandidates", BindingFlags.Instance | BindingFlags.NonPublic);
+            MethodInfo pointInPolygon = typeof(AutoShepherdProceduralVegetation)
+                .GetMethod("PointInPolygon", BindingFlags.Static | BindingFlags.NonPublic);
+            MethodInfo distanceToPolygon = typeof(AutoShepherdProceduralVegetation)
+                .GetMethod("DistanceToPolygon", BindingFlags.Static | BindingFlags.NonPublic);
+
+            try
+            {
+                buildCandidates.Invoke(generator, new object[]
+                {
+                    boundary, candidates, 5000, 2f, 1f, 1f, 0.08f, 0f, 0f, null, 0f, 5678,
+                    float.PositiveInfinity, true, 12f, false
+                });
+
+                bool foundInside = false;
+                bool foundOutside = false;
+                for (int i = 0; i < candidates.Count; i++)
+                {
+                    Vector3 candidate = candidates[i];
+                    Vector2 planar = new Vector2(candidate.x, candidate.z);
+                    bool inside = (bool)pointInPolygon.Invoke(null, new object[] { planar, boundary });
+                    float distance = (float)distanceToPolygon.Invoke(null, new object[] { planar, boundary });
+                    foundInside |= inside;
+                    foundOutside |= !inside;
+                    if (!inside)
+                    {
+                        Assert.That(distance, Is.LessThanOrEqualTo(12.001f));
+                    }
+                }
+
+                Assert.That(foundInside, Is.True);
+                Assert.That(foundOutside, Is.True);
+            }
+            finally
+            {
+                Object.DestroyImmediate(generatorObject);
+                Object.DestroyImmediate(terrainObject);
+            }
+        }
+
+        [Test]
+        public void VegetationCatalogueContainsRequestedPrefabCategories()
+        {
+            AutoShepherdVegetationCatalogue catalogue = AssetDatabase.LoadAssetAtPath<AutoShepherdVegetationCatalogue>(
+                "Assets/Settings/AutoShepherdVegetationCatalogue.asset");
+
+            Assert.That(catalogue, Is.Not.Null);
+            Assert.That(catalogue.TreePrefabs.Length, Is.EqualTo(32));
+            Assert.That(catalogue.BushPrefabs.Length, Is.EqualTo(2));
+            Assert.That(catalogue.GrassPrefabs.Length, Is.EqualTo(3));
+            Assert.That(catalogue.RockPrefabs.Length, Is.EqualTo(4));
+            Assert.That(catalogue.LitterPrefabs.Length, Is.EqualTo(7));
+            Assert.That(System.Array.Exists(catalogue.RockPrefabs, prefab => prefab.name == "Rock_013"), Is.True);
+            Assert.That(System.Array.Exists(catalogue.LitterPrefabs, prefab => prefab.name == "SpruceClutter_009"), Is.True);
         }
 
         [Test]
